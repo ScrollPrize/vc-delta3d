@@ -12,6 +12,7 @@ import argparse
 import copy
 import itertools
 import math
+import re
 import time
 from collections.abc import Iterable, Iterator
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
@@ -19,6 +20,7 @@ from dataclasses import dataclass
 
 import zarr
 from zarr.codecs import BytesCodec
+from zarr.core.sync import sync
 
 from vc_delta3d import Delta3D
 from vc_delta3d.zarr3 import Delta3DCodec
@@ -46,11 +48,38 @@ def block_indices(cdata_shape: tuple[int, ...]) -> Iterator[tuple[int, ...]]:
     return itertools.product(*(range(size) for size in cdata_shape))
 
 
+def stored_block_indices(
+    source: zarr.Array, block: tuple[int, ...]
+) -> Iterator[tuple[int, int, int]]:
+    """Map stored v2 chunks to output blocks, one shard-depth at a time."""
+    nz, ny, nx = source.cdata_shape
+    dz, dy, dx = (edge // chunk for edge, chunk in zip(block, source.chunks))
+    root = f"{source.path}/" if source.path else ""
+
+    async def list_slab(start: int) -> set[tuple[int, int]]:
+        touched = set()
+        for z in range(start, min(start + dz, nz)):
+            prefix = f"{root}{z}/"
+            async for key in source.store.list_prefix(prefix):
+                # A v2 chunk has canonical decimal coordinates. Ignore sidecars.
+                coords = re.fullmatch(r"(0|[1-9][0-9]*)/(0|[1-9][0-9]*)", key[len(prefix):])
+                if coords:
+                    y, x = map(int, coords.groups())
+                    if y < ny and x < nx:
+                        touched.add((y // dy, x // dx))
+        return touched
+
+    for start in range(0, nz, dz):
+        for y, x in sorted(sync(list_slab(start))):
+            yield start // dz, y, x
+
+
 def copy_blocks(
     source: zarr.Array,
     target: zarr.Array,
     *,
     workers: int,
+    fresh_target: bool = False,
 ) -> float:
     """Read and recompress an array one stored object at a time with bounded memory.
 
@@ -60,7 +89,19 @@ def copy_blocks(
 
     block = target.shards or target.chunks
     grid = tuple(math.ceil(size / edge) for size, edge in zip(target.shape, block))
-    indices = iter(block_indices(grid))
+    # A new target with the source fill value already represents missing
+    # source chunks. Existing targets still need those cells overwritten.
+    sparse = (
+        fresh_target
+        and source.store.supports_listing
+        and getattr(source.metadata, "dimension_separator", None) == "/"
+        and source.ndim == 3
+        and source.shape == target.shape
+        and source.chunks == target.chunks
+        and source.fill_value is not None
+        and source.fill_value == target.fill_value
+    )
+    indices = stored_block_indices(source, block) if sparse else block_indices(grid)
     total = math.prod(grid)
     max_pending = max(workers * 2, 1)
     started = time.monotonic()
@@ -104,6 +145,8 @@ def copy_blocks(
                     continue
                 pending[executor.submit(copy_one, next_index)] = next_index
 
+    if sparse:
+        print(f"  copied {completed:,} of {total:,} blocks; the rest retain the fill value", flush=True)
     return time.monotonic() - started
 
 
@@ -220,7 +263,7 @@ def recompress_level(
         **codecs,
     )
     target.attrs.update(dict(source.attrs))
-    copy_seconds = copy_blocks(source, target, workers=workers)
+    copy_seconds = copy_blocks(source, target, workers=workers, fresh_target=True)
 
     print(f"  measuring level {level} stored size", flush=True)
     end_bytes = target.nbytes_stored()
