@@ -20,7 +20,10 @@ Try the smallest resolution level first:
 python examples/recompress_zarr.py ./PHercParis4-delta3d.zarr
 ```
 
-Level `5` is selected by default.
+Level `5` is selected by default. For a slash-separated Zarr v2 source with
+a listable store, the copy lists the stored chunks in each Z slab. Missing
+chunks already have the source fill value in the new array. With sharded
+output, each shard containing source data is copied once.
 
 Recompress every pyramid level to S3:
 
