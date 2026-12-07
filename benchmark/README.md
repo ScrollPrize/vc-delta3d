@@ -16,8 +16,11 @@ compression ratio and best-of-`--reps` single-threaded encode/decode
 throughput.
 
 Requires `numpy` and `s3fs` (plus `numcodecs` if the store is compressed),
-`cmake` and `g++` to build the library and C++ harness. Supports 3D uint8/uint16
-arrays, either a bare zarr array or a `0..N` multiscale pyramid group.
+`cmake` and a C++20 compiler to build the library and C++ harness through
+`benchmark/CMakeLists.txt`. On Windows the library builds with ClangCL: set
+`CMAKE_GENERATOR=Ninja`, `CC=clang-cl` and `CXX=clang-cl` in a Visual Studio
+developer prompt before running. Supports 3D uint8/uint16 arrays, either a bare
+zarr array or a `0..N` multiscale pyramid group.
 
 Keep `--seed` fixed (default) so reruns reuse the cached chunk sample.
 
@@ -30,6 +33,13 @@ static library to reach the internal tuning entry point:
 ```sh
 cc -O2 -Iinclude benchmark/ladder.c build/libvc_delta3d.a -lm -o ladder
 ./ladder 7 1,40,128,0,1,0 2,56,128,0,1,0 delta slower -- chunk1.raw chunk2.raw
+```
+
+On any platform, CMake builds both harnesses:
+
+```sh
+cmake -S benchmark -B build-bench -DCMAKE_BUILD_TYPE=Release
+cmake --build build-bench --config Release
 ```
 
 A setting is `reach,taps,stride,intercept,models,rounds` (`vc_ng_tuning` in
