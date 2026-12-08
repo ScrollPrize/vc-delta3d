@@ -178,27 +178,25 @@ def ensure_cache_root() -> None:
 
 
 def build_bench() -> Path:
-    """Build the library (Release, via CMake) and link the C++ harness."""
+    """Build the library and the C++ harness (Release, via CMake).
+
+    benchmark/CMakeLists.txt links the harness to the library target, so the
+    platform's compiler, library name and link dependencies come from CMake.
+    """
     ensure_cache_root()
-    build = CACHE_ROOT / "build"
-    subprocess.run(["cmake", "-S", str(REPO_ROOT), "-B", str(build),
-                    "-DCMAKE_BUILD_TYPE=Release",
-                    "-DVC_DELTA3D_BUILD_TESTS=OFF"],
+    build = CACHE_ROOT / "bench-build"
+    subprocess.run(["cmake", "-S", str(BENCH_DIR), "-B", str(build),
+                    "-DCMAKE_BUILD_TYPE=Release"],
                    check=True, stdout=subprocess.DEVNULL)
-    subprocess.run(["cmake", "--build", str(build), "-j"], check=True,
+    # --config picks Release under multi-config generators (Visual Studio).
+    subprocess.run(["cmake", "--build", str(build), "--config", "Release",
+                    "--target", "bench", "-j"], check=True,
                    stdout=subprocess.DEVNULL)
-    lib = build / "libvc_delta3d.a"
-    exe = CACHE_ROOT / "bench"
-    sources = [BENCH_DIR / "bench.cpp", lib,
-               REPO_ROOT / "include" / "vc_delta3d" / "codec.hpp"]
-    if exe.exists() and all(exe.stat().st_mtime > s.stat().st_mtime
-                            for s in sources):
-        return exe
-    cmd = ["g++", "-O3", "-std=c++20", "-I", str(REPO_ROOT / "include"),
-           str(BENCH_DIR / "bench.cpp"), str(lib), "-o", str(exe)]
-    print("building:", " ".join(cmd))
-    subprocess.run(cmd, check=True)
-    return exe
+    for exe in (build / "bench", build / "bench.exe",
+                build / "Release" / "bench.exe"):
+        if exe.exists():
+            return exe
+    sys.exit(f"error: bench executable not found under {build}")
 
 
 def main() -> None:

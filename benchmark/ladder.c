@@ -13,15 +13,29 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
 #include <time.h>
+#endif
 
 enum { N = 128 * 128 * 128, MAX_TUNINGS = 64, MAX_ROUNDS = 31 };
 
 static double now(void)
 {
+#ifdef _WIN32
+    /* The Windows C runtime has no clock_gettime. */
+    LARGE_INTEGER frequency, count;
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&count);
+    return (double)count.QuadPart / (double)frequency.QuadPart;
+#else
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec + t.tv_nsec * 1e-9;
+#endif
 }
 
 static int ascending(const void *a, const void *b)

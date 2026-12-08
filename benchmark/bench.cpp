@@ -50,7 +50,7 @@ int main(int argc, char** argv)
         if (!(meta >> z >> y >> x >> elem) || z <= 0 || y <= 0 || x <= 0 ||
             (elem != 1 && elem != 2)) {
             std::fprintf(stderr, "bench: missing or invalid %s\n",
-                         (dir / "shape.txt").c_str());
+                         (dir / "shape.txt").string().c_str());
             return 1;
         }
     }
@@ -68,11 +68,11 @@ int main(int argc, char** argv)
             chunks.push_back(std::move(buf));
         else
             std::fprintf(stderr, "bench: skipping short file %s\n",
-                         e.path().c_str());
+                         e.path().string().c_str());
     }
     if (chunks.empty()) {
         std::fprintf(stderr, "bench: no usable .raw chunks in %s\n",
-                     dir.c_str());
+                     dir.string().c_str());
         return 1;
     }
 
@@ -88,7 +88,7 @@ int main(int argc, char** argv)
                                         {dec.data(), dec.size()}) ||
             std::memcmp(dec.data(), c.data(), N) != 0) {
             std::fprintf(stderr, "bench: roundtrip FAILED in %s\n",
-                         dir.c_str());
+                         dir.string().c_str());
             return 1;
         }
         totalComp += enc.size();
@@ -122,7 +122,7 @@ int main(int argc, char** argv)
 
     std::printf("%-24s chunks=%-3zu shape=%dx%dx%d elem=%d ratio=%.3f "
                 "enc=%.1f MB/s dec=%.1f MB/s\n",
-                dir.filename().c_str(), chunks.size(), z, y, x, elem,
+                dir.filename().string().c_str(), chunks.size(), z, y, x, elem,
                 rawBytes / double(totalComp), rawBytes / bestEnc / 1e6,
                 rawBytes / bestDec / 1e6);
     return 0;
