@@ -70,8 +70,8 @@ int main(int argc, char **argv)
                 if (!rc) memcpy(frame[i], out, size[i]);
                 vc_free(out);
             } else {
-                rc = preset[i] ? vc_ng_preset_encode(src, 128, (unsigned)preset[i], frame[i], cap, &size[i])
-                               : vc_ng_tuned_encode(src, 128, &tuning[i], frame[i], cap, &size[i]);
+                rc = preset[i] ? vc_ng_preset_encode(src, ng_cube(128), (unsigned)preset[i], frame[i], cap, &size[i])
+                               : vc_ng_tuned_encode(src, ng_cube(128), &tuning[i], frame[i], cap, &size[i]);
             }
             encode[i] = now() - start;
             if (rc) { size[i] = 0; continue; }

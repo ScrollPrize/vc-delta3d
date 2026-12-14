@@ -20,8 +20,11 @@ configuration from the frame and replays it.
 
 ## The preset codec (NCF1: faster, fast, balanced, small, slower; medium, slow)
 
-Used for uint8 chunks whose dimensions are multiples of 32. It combines Chase
-Hendrick's NG context modelling with Delta3D's directional predictors.
+Used for lossless uint8 chunks with arbitrary positive dimensions. Only the
+internal NCF1 coding leaves must have dimensions that are multiples of 32;
+the encoder pads non-aligned inputs and records their logical shape in NGI2
+for automatic cropping on decode. It combines Chase Hendrick's NG context
+modelling with Delta3D's directional predictors.
 
 ### Predictors
 
@@ -131,16 +134,25 @@ decoder.
 
 ### Larger, rectangular and multi-channel chunks
 
-Encoding works on cubic leaves of up to 256³. Larger or rectangular chunks are
-split into cubic leaves, and channels are coded one at a time; the leaves are
-stored in an NGI1 container. Each leaf is compressed independently, with its
+Each internal coding leaf has dimensions divisible by 32,
+X ≤ 1024 and Y×Z ≤ 65536. These are not input-chunk alignment or size limits:
+arbitrary positive logical shapes are subdivided as needed and each leaf is
+padded internally to that grid, then cropped on decode. Padding replicates
+edges within partial 4³ blocks and fills wholly outside blocks with zeros.
+Larger chunks are split into valid leaves, and
+channels are coded one at a time; these leaves are stored in an NGI1/NGI2
+container. Each leaf is compressed independently, with its
 own models and statistics, which is what makes byte-range reads of single
 leaves possible.
 
+Keeping a rectangle in one frame also keeps its fitting buffers together.
+For very large fields this uses more peak memory than many small independent
+leaves; an explicit indexed partition can still bound that working set.
+
 ## The original Delta3D codec (D3D1: delta)
 
-Used for `predictor="delta"`, for uint16/int16 data, for quantization and for
-dimensions not divisible by 32.
+Used for `predictor="delta"`, for uint16/int16 data and for quantization.
+Previously written odd-size D3D1 chunks remain readable.
 
 1. **Quantization (optional, lossy):** with `quant > 1`, every value is
    rounded to the nearest multiple of `quant` before coding. The decoder

@@ -49,11 +49,11 @@ __attribute__((target("avx2,popcnt"))) static void vcn_lc_syms_gather_avx2(int n
   vcn_lc_syms_avx2_impl(n,cl,D,sym,1);
 }
 /* transposes between the group's rows and its lanes: 8 x 8 blocks of uint16, 16 x 16 blocks of bytes */
-__attribute__((target("avx2"))) static void vcn_lc_tr_a_stride(int nl, const uint16_t (*restrict R)[VCN_LC_D], uint16_t *restrict T, size_t stride) {
+__attribute__((target("avx2"),always_inline)) static inline void ng_tr_a_span(int nl,const uint16_t*restrict R,size_t input_stride,uint16_t*restrict T,size_t stride,int width) {
   for (int j0 = 0; j0 < nl; j0 += 8)
-    for (int x0 = 0; x0 < VCN_LC_D; x0 += 8) {
+    for (int x0 = 0; x0 < width; x0 += 8) {
       __m128i a[8], t[8], u[8];
-      for (int r = 0; r < 8; r++) a[r] = _mm_loadu_si128((const __m128i *)(R[j0 + r] + x0));
+      for (int r = 0; r < 8; r++) a[r] = _mm_loadu_si128((const __m128i *)(R+(j0+r)*input_stride+x0));
       for (int r = 0; r < 8; r += 2) t[r] = _mm_unpacklo_epi16(a[r], a[r + 1]), t[r + 1] = _mm_unpackhi_epi16(a[r], a[r + 1]);
       for (int r = 0; r < 8; r += 4)
         u[r] = _mm_unpacklo_epi32(t[r], t[r + 2]), u[r + 1] = _mm_unpackhi_epi32(t[r], t[r + 2]),
@@ -63,6 +63,14 @@ __attribute__((target("avx2"))) static void vcn_lc_tr_a_stride(int nl, const uin
         _mm_storeu_si128((__m128i *)(T + (x0 + 2 * c + 1)*stride + j0), _mm_unpackhi_epi64(u[c], u[c + 4]));
       }
     }
+}
+__attribute__((target("avx2"))) static void vcn_lc_tr_a_stride(int nl,const uint16_t(*restrict R)[VCN_LC_D],uint16_t*restrict T,size_t stride){
+#ifdef NG_HYBRID_DECODE
+  const int width=VCN_LC_D;
+  for(int x=0;x<width;x+=32)ng_tr_a_span(nl,R[0]+x,width,T+x*stride,stride,32);
+#else
+  ng_tr_a_span(nl,R[0],VCN_LC_D,T,stride,VCN_LC_D);
+#endif
 }
 __attribute__((target("avx2"))) static void vcn_lc_tr_a(int nl, const uint16_t (*restrict R)[VCN_LC_D], uint16_t (*restrict T)[VCN_LC_NL]) {
   vcn_lc_tr_a_stride(nl,R,T[0],VCN_LC_NL);
@@ -89,15 +97,26 @@ __attribute__((target("avx2"))) static void vcn_lc_tr_y_width(int nl, const uint
 }
 __attribute__((target("avx2"))) static void vcn_lc_tr_y(int nl,const uint8_t R[][VCN_LC_D],uint8_t T[][VCN_LC_NL]){vcn_lc_tr_y_width(nl,R,T,VCN_LC_D);}
 /* lanes back to the rows of b */
-__attribute__((target("avx2"))) static void vcn_lc_tr_v(int nl, const uint8_t (*restrict T)[VCN_LC_NL], uint8_t *const *rows) {
+__attribute__((target("avx2"),always_inline)) static inline void ng_tr_v_span(int nl, const uint8_t (*restrict T)[VCN_LC_NL], uint8_t *const *rows,int width) {
   __m128i o[16];
   for (int j0 = 0; j0 < nl; j0 += 16) {
     const int m = nl - j0 < 16 ? nl - j0 : 16;
-    for (int x0 = 0; x0 < VCN_LC_D; x0 += 16) {
+    for (int x0 = 0; x0 < width; x0 += 16) {
       vcn_lc_tr16(T[x0] + j0, VCN_LC_NL, o);
       for (int c = 0; c < m; c++) _mm_storeu_si128((__m128i *)(rows[j0 + c] + x0), o[c]);
     }
   }
+}
+__attribute__((target("avx2"))) static void vcn_lc_tr_v(int nl,const uint8_t(*restrict T)[VCN_LC_NL],uint8_t*const*rows){
+#ifdef NG_HYBRID_DECODE
+  const int width=VCN_LC_D;
+  for(int x=0;x<width;x+=32){
+    uint8_t*tile_rows[32];for(int j=0;j<nl;j++)tile_rows[j]=rows[j]+x;
+    ng_tr_v_span(nl,T+x,tile_rows,32);
+  }
+#else
+  ng_tr_v_span(nl,T,rows,VCN_LC_D);
+#endif
 }
 #endif
 #if VCN_HAVE_NEON
@@ -165,12 +184,12 @@ static void vcn_lc_syms_neon(int n, const uint8_t *restrict cl, vcn_lc_dec *D, u
 /* rebuild, 8 lanes per vector: NH vectors (2 when the group has at most 16 rows, else 4) */
 /* transposes between the group's rows and its lanes, 8 x 8 blocks of uint16 and 16 x 16 blocks of bytes:
    element pairs, then groups of 2, 4 (and 8) elements */
-static void vcn_lc_tr_a_neon(int nl, const uint16_t (*restrict R)[VCN_LC_D], uint16_t (*restrict T)[VCN_LC_NL]) {
+static inline __attribute__((always_inline)) void ng_tr_a_neon_span(int nl,const uint16_t*restrict R,size_t input_stride,uint16_t*restrict T,size_t stride,int width) {
   for (int j0 = 0; j0 < nl; j0 += 8)
-    for (int x0 = 0; x0 < VCN_LC_D; x0 += 8) {
+    for (int x0 = 0; x0 < width; x0 += 8) {
       uint16x8_t a[8];
       uint32x4_t b[8];
-      for (int r = 0; r < 8; r++) a[r] = vld1q_u16(R[j0 + r] + x0);
+      for (int r = 0; r < 8; r++) a[r] = vld1q_u16(R+(j0+r)*input_stride+x0);
       for (int i = 0; i < 4; i++) { /* b[2i + q]: rows 2i, 2i + 1 at x = q (mod 2) */
         const uint16x8x2_t t = vtrnq_u16(a[2 * i], a[2 * i + 1]);
         b[2 * i] = vreinterpretq_u32_u16(t.val[0]), b[2 * i + 1] = vreinterpretq_u32_u16(t.val[1]);
@@ -181,10 +200,13 @@ static void vcn_lc_tr_a_neon(int nl, const uint16_t (*restrict R)[VCN_LC_D], uin
           a[4 * i + par] = vreinterpretq_u16_u32(t.val[0]), a[4 * i + 2 + par] = vreinterpretq_u16_u32(t.val[1]);
         }
       for (int q = 0; q < 4; q++) {
-        vst1q_u16(T[x0 + q] + j0, vcombine_u16(vget_low_u16(a[q]), vget_low_u16(a[4 + q])));
-        vst1q_u16(T[x0 + q + 4] + j0, vcombine_u16(vget_high_u16(a[q]), vget_high_u16(a[4 + q])));
+        vst1q_u16(T+(x0+q)*stride+j0, vcombine_u16(vget_low_u16(a[q]), vget_low_u16(a[4 + q])));
+        vst1q_u16(T+(x0+q+4)*stride+j0, vcombine_u16(vget_high_u16(a[q]), vget_high_u16(a[4 + q])));
       }
     }
+}
+static void vcn_lc_tr_a_neon(int nl,const uint16_t(*restrict R)[VCN_LC_D],uint16_t(*restrict T)[VCN_LC_NL]){
+  ng_tr_a_neon_span(nl,R[0],VCN_LC_D,T[0],VCN_LC_NL,VCN_LC_D);
 }
 /* o[c] = column c of the 16 x 16 block of bytes at src (row pitch sp) */
 static inline void vcn_lc_tr16_neon(const uint8_t *src, size_t sp, uint8x16_t *o) {
@@ -210,14 +232,17 @@ static inline void vcn_lc_tr16_neon(const uint8_t *src, size_t sp, uint8x16_t *o
     o[q] = vcombine_u8(vget_low_u8(a[q]), vget_low_u8(a[8 + q])), o[q + 8] = vcombine_u8(vget_high_u8(a[q]), vget_high_u8(a[8 + q]));
 }
 /* lanes back to the rows of b */
-static void vcn_lc_tr_v_neon(int nl, const uint8_t (*restrict T)[VCN_LC_NL], uint8_t *const *rows) {
+static inline __attribute__((always_inline)) void ng_tr_v_neon_span(int nl, const uint8_t (*restrict T)[VCN_LC_NL], uint8_t *const *rows,int width) {
   uint8x16_t o[16];
   for (int j0 = 0; j0 < nl; j0 += 16) {
     const int m = nl - j0 < 16 ? nl - j0 : 16;
-    for (int x0 = 0; x0 < VCN_LC_D; x0 += 16) {
+    for (int x0 = 0; x0 < width; x0 += 16) {
       vcn_lc_tr16_neon(T[x0] + j0, VCN_LC_NL, o);
       for (int c = 0; c < m; c++) vst1q_u8(rows[j0 + c] + x0, o[c]);
     }
   }
+}
+static void vcn_lc_tr_v_neon(int nl,const uint8_t(*restrict T)[VCN_LC_NL],uint8_t*const*rows){
+  ng_tr_v_neon_span(nl,T,rows,VCN_LC_D);
 }
 #endif

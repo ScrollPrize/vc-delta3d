@@ -1,6 +1,7 @@
             NG_RV q;
             if(simple){
-                NG_RV first=homogeneous&&!x?w0:wx;
+                /* homogeneous=2 is a continuation tile, not a new row. */
+                NG_RV first=homogeneous==1&&!x?w0:wx;
                 q=NG_RADD(NG_BASE_PRE,NG_RADD(NG_RMUL(first,p0),NG_RADD(NG_RMUL(w1,p1),NG_RMUL(w2,p2))));
             }else if(xyz){
                 NG_RV bounds=NG_BASE_BOUNDS;

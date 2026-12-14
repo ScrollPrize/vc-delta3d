@@ -17,7 +17,7 @@
 enum { MAX_MODES = 4, MIN_BLOCKS = 64 };
 
 typedef struct {
-    unsigned d, modes;
+    unsigned modes;
     int cfg[6];
     size_t n, blocks;
     const uint8_t *src;
@@ -133,15 +133,15 @@ static int select_blocks(split_state *s)
     return 1;
 }
 
-int vc_ng_split_encode(const uint8_t *src, unsigned d, const vc_ng_tuning *tuning,
+int vc_ng_split_encode(const uint8_t *src, ng_geometry g, const vc_ng_tuning *tuning,
     uint8_t *out, size_t cap, size_t *written)
 {
-    if (!src || !tuning || !out || !written || !ng_geometry_valid(d, d, d)) return -1;
+    if (!src || !tuning || !out || !written || !ng_geometry_valid(g.x,g.y,g.z)) return -1;
     const unsigned modes = tuning->models, rounds = tuning->rounds;
     if (modes < 2 || modes > MAX_MODES || !rounds) return -1;
     const ng_geometry saved = ng_current_geometry;
     const unsigned old_edge = ng_choice_edge;
-    ng_current_geometry = (ng_geometry){(int)d, (int)d, (int)d};
+    ng_current_geometry = g;
     ng_choice_edge = 4;
     split_state *s = calloc(1, sizeof(*s));
     uint8_t *frame = NULL;
@@ -149,13 +149,13 @@ int vc_ng_split_encode(const uint8_t *src, unsigned d, const vc_ng_tuning *tunin
     uint16_t t[15];
     int rc = -1;
     if (!s) goto done;
-    s->src = src; s->d = d; s->n = (size_t)d * d * d; s->blocks = s->n / 64; s->modes = modes;
+    s->src = src; s->n = ng_voxels(g); s->blocks = s->n / 64; s->modes = modes;
     memcpy(s->cfg, (int[6]){3, 3, tuning->reach, 16, tuning->taps, tuning->stride}, sizeof(s->cfg));
-    if (!vc_ng_scan(&s->zero, src, d)) goto done;
+    if (!vc_ng_scan(&s->zero, src,g)) goto done;
     /* The zero predictor takes one of the four entropy banks. */
     if (s->zero.count && s->modes > 3) s->modes = 3;
     if (s->zero.count == s->blocks) {
-        if (!vc_ng_frame_all_zero(d, &frame, &frame_size)) goto done;
+        if (!vc_ng_frame_all_zero(g, &frame, &frame_size)) goto done;
         goto finish;
     }
     if (s->blocks - s->zero.count < (size_t)MIN_BLOCKS * s->modes) goto done;
@@ -167,10 +167,10 @@ int vc_ng_split_encode(const uint8_t *src, unsigned d, const vc_ng_tuning *tunin
     if (s->zero.count) {
         uint8_t *fixed[12] = {0};
         if (!(s->raw = fixed[0] = malloc(s->n))) goto done;
-        vc_ng_fixed_candidates(src, fixed, d, 1u);
+        vc_ng_fixed_candidates(src, fixed,g, 1u);
     }
-    for (unsigned z = 0; z < d; ++z) for (unsigned y = 0; y < d; ++y) for (unsigned x = 0; x < d; ++x)
-        s->block[((size_t)z * d + y) * d + x] = ((z / 4) * (d / 4) + y / 4) * (d / 4) + x / 4;
+    for (unsigned z = 0; z<g.z; ++z) for (unsigned y = 0; y<g.y; ++y) for (unsigned x = 0; x<g.x; ++x)
+        s->block[((size_t)z*g.y+y)*g.x+x] = ((z/4)*(g.y/4)+y/4)*(g.x/4)+x/4;
     {
         vc_ng_fit whole;
         if (!vc_ng_fit_input(&whole, src, s->cfg, NULL, s->zero.mask, NULL, NULL, NULL)) goto done;
@@ -191,7 +191,7 @@ int vc_ng_split_encode(const uint8_t *src, unsigned d, const vc_ng_tuning *tunin
             models[k] = (vc_ng_model){s->fits[k].params, s->fits[k].param_size};
             menu[k] = (vc_ng_choice){0, k, k, {0, 0}};
         }
-        if (!vc_ng_frame_encode_zeros(d, models, s->modes, menu, s->modes, s->choices, s->symbols, t, s->classes,
+        if (!vc_ng_frame_encode_zeros(g, models, s->modes, menu, s->modes, s->choices, s->symbols, t, s->classes,
             s->zero.count ? s->zero.empty : NULL, &frame, &frame_size)) goto done;
     }
 finish:

@@ -34,18 +34,25 @@ the presets do.
 
 ## Formats and compatibility
 
-- Lossless uint8 chunks with dimensions divisible by 32 use the preset encoder.
-  A single cubic chunk is one **NCF1** frame.
-- Multiple channels and spatial partitions use the **NGI1** index around NCF1
-  leaves, so single channels or regions can be read by byte range.
-- `predictor="delta"`, uint16/int16 data, quantization, or dimensions not
-  divisible by 32 use the original Delta3D **D3D1** format. D3D1 data from all
+- Lossless uint8 chunks accept any positive Z, Y, X dimensions within the
+  API's integer and buffer-size limits: no cube, power-of-two or 32-alignment
+  requirement. The encoder handles padding and subdivision internally.
+  An aligned scalar chunk is one **NCF1** frame when X <= 1024 and
+  Y*Z <= 65536; these limits apply to coded leaves, not the whole input.
+- Multiple channels and spatial partitions use an **NGI1** (aligned) or
+  **NGI2** (non-aligned) index around NCF1 leaves, so single channels or
+  regions can be read by byte range.
+- Odd dimensions or non-aligned partitions use **NGI2**: the index stores
+  logical shapes, leaves are padded to multiples of 32, and decoding crops
+  directly into the logical-size destination. No new API options are needed.
+- `predictor="delta"`, uint16/int16 data and quantization use the original
+  Delta3D **D3D1** format. D3D1 data from all
   earlier releases, including alternate magics such as VCZ1, stays readable.
 - Decoding reads everything from the encoded bytes; Zarr metadata needs no
   per-chunk fields.
 
 [COMPRESSION.md](COMPRESSION.md) explains how the presets and Delta3D
-compress; [FORMAT.md](FORMAT.md) specifies all three formats and how they relate.
+compress; [FORMAT.md](FORMAT.md) specifies the leaf, index and legacy formats.
 
 ## C API
 
@@ -134,11 +141,24 @@ point, so reading needs no import. The configuration (`predictor`, `quant`,
 `channel_axis`) only affects encoding. 16-bit payloads hold little-endian
 elements, so keep `endian="little"`.
 
-Pick inner chunks that are cubic, divisible by 32 and at most 256 on a side
-(e.g. 64³ or 128³). Each inner chunk is then one NCF1 frame, and the shard index
-lets a reader fetch just the inner chunks it needs. Larger inner chunks are
-coded as NGI1, which zarr reads only as a whole. Chunk shapes not divisible by 32
-fall back to D3D1, and creating such an array warns.
+Inner chunks may have any positive dimensions; for example, 31×127×129 in
+ZYX order is supported without caller-side padding. Multiples of 32
+(e.g. 64³, 128³ or 32×128×128) avoid padding but are not required.
+Aligned shapes with X <= 1024 and Y*Z <= 65536 are one NCF1 frame. The shard
+index lets a reader fetch just the inner chunks it needs. Larger inner chunks
+are partitioned as NGI1/NGI2, which zarr reads only as a whole.
+Non-aligned inner chunk sizes use NGI2 with automatic padding/cropping;
+this requires readers with NGI2 support. Existing NGI1/NCF1/D3D1 data remains
+readable. Extremely small chunks can have substantial padding overhead.
+
+All presets support these rectangles using the same fitting and coding
+policies as cubes. The original 32³/64³/128³/256³ kernels remain specialized.
+Square-XY slabs with X=Y in {32,64,128,256} use shared kernels specialized for
+row and slice strides, with variable Z. Other valid shapes use fixed-size SIMD
+work tiles with runtime geometry. These tiles share prediction/history state;
+they are not separate compressed leaves. Aligned frames keep their existing
+wire format. Rectangular decode performance benefits from rebuilding. See
+[rectangular geometry](RECTANGULAR.md) for API examples and measurements.
 
 ## Build and test
 

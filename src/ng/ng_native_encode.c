@@ -5,15 +5,25 @@
 int ng_fixed##d##_encode_ex(const uint8_t*,const void*,uint8_t*,size_t,size_t*,uint8_t*,uint8_t*); \
 int ng_fixed##d##_activity_values(const uint8_t*,uint16_t*,uint32_t*);
 NG_FIXED_SIZES(NG_DECLARE_FIXED)
+#undef NG_DECLARE_FIXED
+#define NG_DECLARE_RECT(x,y) \
+int ng_rect##x##_##y##_encode_ex(const uint8_t*,const void*,uint8_t*,size_t,size_t*,uint8_t*,uint8_t*); \
+int ng_rect##x##_##y##_activity_values(const uint8_t*,uint16_t*,uint32_t*);
+NG_RECT_SIZES(NG_DECLARE_RECT)
+#undef NG_DECLARE_RECT
 typedef struct {
     int (*encode)(const uint8_t*,const void*,uint8_t*,size_t,size_t*,uint8_t*,uint8_t*);
     int (*activity_values)(const uint8_t*,uint16_t*,uint32_t*);
 } ng_fixed_kernels;
 static const ng_fixed_kernels* ng_fixed_current(void) {
-    if(NG_X!=NG_Y || NG_X!=NG_Z)return NULL;
-    switch(NG_X){
+    if(NG_X==NG_Y && NG_X==NG_Z)switch(NG_X){
 #define NG_CASE(d) case d:{static const ng_fixed_kernels k={ng_fixed##d##_encode_ex,ng_fixed##d##_activity_values};return &k;}
     NG_FIXED_SIZES(NG_CASE)
+#undef NG_CASE
+    }
+    switch(NG_X*2048+NG_Y){
+#define NG_CASE(x,y) case x*2048+y:{static const ng_fixed_kernels k={ng_rect##x##_##y##_encode_ex,ng_rect##x##_##y##_activity_values};return &k;}
+    NG_RECT_SIZES(NG_CASE)
 #undef NG_CASE
     default:return NULL;
     }
@@ -83,6 +93,9 @@ int ng_wave_encode(const uint8_t* params,size_t n,const uint8_t* sy,const uint8_
 #define NG_DECLARE_BANK(d) int ng_fixed##d##_bank_symbols(NG_BANK_ARGS,int);
 NG_FIXED_SIZES(NG_DECLARE_BANK)
 #undef NG_DECLARE_BANK
+#define NG_DECLARE_BANK(x,y) int ng_rect##x##_##y##_bank_symbols(NG_BANK_ARGS,int);
+NG_RECT_SIZES(NG_DECLARE_BANK)
+#undef NG_DECLARE_BANK
 static int ng_bank_dispatch(NG_BANK_ARGS,int selected){
     if(NG_X==NG_Y&&NG_X==NG_Z){
         switch(NG_X){
@@ -90,6 +103,11 @@ static int ng_bank_dispatch(NG_BANK_ARGS,int selected){
         NG_FIXED_SIZES(NG_CASE)
 #undef NG_CASE
         }
+    }
+    switch(NG_X*2048+NG_Y){
+#define NG_CASE(X,Y) case X*2048+Y:return ng_rect##X##_##Y##_bank_symbols(c,p,n,b,s,x,v,y,a,selected);
+    NG_RECT_SIZES(NG_CASE)
+#undef NG_CASE
     }
     return ng_bank_symbols_impl(c,p,n,b,s,x,v,y,a,selected);
 }

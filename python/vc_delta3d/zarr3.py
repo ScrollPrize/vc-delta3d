@@ -15,16 +15,15 @@ Encoding reshapes the bytes to the chunk shape from the chunk spec; decoding
 needs nothing but the frame, which records its own shape. 16-bit payloads hold
 little-endian elements, so ``bytes`` must use ``endian: "little"``.
 
-Inner chunks that are cubic, divisible by 32 and at most 256 on a side are coded
-as single NCF1 frames, which the shard index lets readers fetch one at a time.
-Other shapes still work: larger or rectangular uint8 chunks become NGI1
-containers, and shapes not divisible by 32 fall back to D3D1.
+Inner chunks divisible by 32, with X <= 1024 and Y*Z <= 65536, are coded as
+single NCF1 frames (cubic or rectangular), which the shard index lets readers
+fetch one at a time. Larger uint8 chunks become NGI1 containers. Odd shapes
+use NGI2 with padded leaves, cropped back to the original shape on decode.
 """
 
 from __future__ import annotations
 
 import asyncio
-import warnings
 from dataclasses import dataclass
 from math import prod
 from typing import TYPE_CHECKING, Any
@@ -94,14 +93,6 @@ class Delta3DCodec(BytesBytesCodec):
         if len(shape) != ndim:
             hint = "" if self.channel_axis else " (set channel_axis for 4D arrays)"
             raise ValueError(f"vc-delta3d needs {ndim}D arrays here, got {len(shape)}D{hint}")
-        chunk_shape = getattr(chunk_grid, "chunk_shape", None)
-        if (
-            chunk_shape is not None
-            and native.itemsize == 1
-            and self.quant == 1
-            and self.predictor != "delta"
-        ):
-            _warn_if_legacy(tuple(chunk_shape), self.channel_axis)
 
     def _encode_sync(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> Buffer:
         native = chunk_spec.dtype.to_native_dtype()
@@ -128,22 +119,6 @@ class Delta3DCodec(BytesBytesCodec):
 
     def compute_encoded_size(self, _input_byte_length: int, _chunk_spec: ArraySpec) -> int:
         raise NotImplementedError
-
-
-def _warn_if_legacy(chunk_shape: tuple[int, ...], channel_axis: str | None) -> None:
-    """Warn when a preset cannot be used because of the chunk shape."""
-    if channel_axis == "first":
-        spatial = chunk_shape[1:]
-    elif channel_axis == "last":
-        spatial = chunk_shape[:3]
-    else:
-        spatial = chunk_shape
-    if any(edge % 32 for edge in spatial):
-        warnings.warn(
-            f"vc-delta3d chunk shape {chunk_shape} is not divisible by 32, so it is coded "
-            "with the legacy D3D1 codec; use 32-aligned (inner) chunks",
-            stacklevel=2,
-        )
 
 
 def register() -> None:

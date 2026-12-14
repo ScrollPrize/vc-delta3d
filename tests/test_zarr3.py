@@ -65,12 +65,14 @@ def test_unsharded_roundtrip(dtype):
     np.testing.assert_array_equal(zarr.open_array(store, mode="r")[...], data)
 
 
-def test_unsharded_chunk_is_a_plain_frame():
-    data = volume((64, 64, 64))
+@pytest.mark.parametrize('shape',[(64,64,64),(32,128,128),(64,32,96)])
+def test_unsharded_chunk_is_a_plain_frame(shape):
+    data = volume(shape)
     store = MemoryStore()
-    create(store, data, chunks=(64, 64, 64))
+    create(store, data, chunks=shape)
     raw = store._store_dict["c/0/0/0"].to_bytes()
     assert raw[:4] == b"NCF1"
+    np.testing.assert_array_equal(zarr.open_array(store, mode='r')[...],data)
 
 
 @pytest.mark.parametrize("predictor", ["faster", "fast", "small", "slower", "delta"])
@@ -153,8 +155,15 @@ def test_validation():
         zarr.create_array(MemoryStore(), shape=(32,) * 2, dtype="uint8", compressors=Delta3DCodec())
     with pytest.raises(ValueError, match="signed"):
         zarr.create_array(MemoryStore(), shape=(32,) * 3, dtype="int16", compressors=Delta3DCodec(quant=2))
-    with pytest.warns(UserWarning, match="divisible by 32"):
-        zarr.create_array(MemoryStore(), shape=(100,) * 3, chunks=(50,) * 3, dtype="uint8", compressors=Delta3DCodec())
+    zarr.create_array(MemoryStore(), shape=(100,) * 3, chunks=(50,) * 3, dtype="uint8", compressors=Delta3DCodec())
+
+
+@pytest.mark.parametrize("shards", [None, (30, 34, 38)])
+def test_odd_inner_chunks(shards):
+    data = volume((31, 35, 39))
+    store = MemoryStore()
+    create(store, data, chunks=(15, 17, 19), shards=shards)
+    np.testing.assert_array_equal(zarr.open_array(store, mode="r")[...], data)
 
 
 def test_entry_point_opens_without_import(tmp_path):

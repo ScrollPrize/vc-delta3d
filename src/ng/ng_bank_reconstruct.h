@@ -37,7 +37,17 @@ static void ng_bank_delta_reconstruct(const uint8_t*choices,uint8_t*out){
 #define NG_RFUSED 1
 #include "ng_recur_wide.h"
 __attribute__((target("avx512f,avx512bw,avx512vl"))) static void ng_bank_fused_base(int width,const ng_bank_compact_column*cols,const uint16_t w[3][32],const uint16_t*feature,uint16_t prev[3][32],uint8_t*result,const uint8_t flags[][32],const uint8_t raw[][32],const uint8_t*up,const uint8_t*back,const uint8_t*upback,int stride){
-    ng_bank_fused_base_impl(width,cols,w,feature,prev,result,0,flags,raw,up,back,upback,stride);
+#ifdef NG_HYBRID_DECODE
+    /* A tile boundary is not a row boundary. Preserve the AVX-512 packed
+     * neighbor pipeline, carrying both recurrence and preceding neighbors. */
+    const unsigned edge=ng_choice_edge;
+    for(int x=0;x<width;x+=32)
+        ng_bank_fused_base_impl(32,cols+x,w,feature,prev,result+32*x,0,
+            flags+x/edge,raw+x,up+(ptrdiff_t)x*stride,back+(ptrdiff_t)x*stride,
+            upback+(ptrdiff_t)x*stride,stride,x);
+#else
+    ng_bank_fused_base_impl(width,cols,w,feature,prev,result,0,flags,raw,up,back,upback,stride,0);
+#endif
 }
 __attribute__((target("avx512f,avx512bw,avx512vl"))) static void ng_bank_compact_wide(int width,const ng_bank_compact_column*cols,const uint16_t w[3][32],const uint16_t*feature,uint16_t prev[3][32],uint8_t*result,int homogeneous){
     if(homogeneous)ng_bank_compact_avx512_mask_impl(width,cols,w,feature,prev,result,1);
@@ -169,14 +179,14 @@ static void ng_cls2_neon(const uint8_t*e,size_t ri,const vcn_lc_par*p,uint16_t*r
 /* NEON form of the compact layout of ng_bank_prepare_avx2_impl for 4³
  * selector blocks, 16 x at a time: selector masks and bounds in bytes, the
  * base sum in 16-bit lanes. */
-static void ng_bank_prepare_neon4(const uint8_t*row,const uint8_t*raw,const uint8_t*choices,const uint16_t*pre,int y,int z,uint16_t*const fields[4],int fast){
+static inline __attribute__((always_inline)) void ng_bank_prepare_neon4_span(const uint8_t*row,const uint8_t*raw,const uint8_t*choices,const uint16_t*pre,int y,int z,uint16_t*const fields[4],int fast,int origin,int width,ptrdiff_t rp,ptrdiff_t sp){
     static const uint8_t expand[16]={0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3},first[16]={6,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7},
                          direction[16]={0,1,2,3,4,5,6,7,3,5,6,7,0,0,0,0};
     const uint8x16_t masks=vld1q_u8(direction),ex=vld1q_u8(expand);
     const uint8x16_t avail=vdupq_n_u8((uint8_t)(1|(y?2:0)|(z?4:0))),ff=vdupq_n_u8(255);
     const uint8x16_t fastbit=vdupq_n_u8(fast?8:0);
-    const ptrdiff_t rp=VCN_LC_RP,sp=VCN_LC_SP;
-    for(int x=0;x<VCN_LC_D;x+=16){
+    for(int dx=0;dx<width;dx+=16){
+        const int x=origin+dx;
         uint32_t cv;memcpy(&cv,choices+(x>>2),4);
         const uint8x16_t c8=vqtbl1q_u8(vreinterpretq_u8_u32(vdupq_n_u32(cv)),ex);
         const uint8x16_t isng=vcgtq_u8(c8,vdupq_n_u8(11));
@@ -206,15 +216,15 @@ static void ng_bank_prepare_neon4(const uint8_t*row,const uint8_t*raw,const uint
         const uint8x16_t rawv=vld1q_u8(raw+x);
         const uint16x8_t nl=vreinterpretq_u16_s16(vmovl_s8(vget_low_s8(vreinterpretq_s8_u8(isng))));
         const uint16x8_t nh=vreinterpretq_u16_s16(vmovl_high_s8(vreinterpretq_s8_u8(isng)));
-        vst1q_u16(fields[0]+x,vandq_u16(nl,vld1q_u16(pre+x)));vst1q_u16(fields[0]+x+8,vandq_u16(nh,vld1q_u16(pre+x+8)));
-        vst1q_u16(fields[1]+x,bl);vst1q_u16(fields[1]+x+8,bh);
-        vst1q_u16(fields[2]+x,vreinterpretq_u16_u8(vzip1q_u8(flags,rawv)));vst1q_u16(fields[2]+x+8,vreinterpretq_u16_u8(vzip2q_u8(flags,rawv)));
-        vst1q_u16(fields[3]+x,vreinterpretq_u16_u8(vzip1q_u8(lo,hi)));vst1q_u16(fields[3]+x+8,vreinterpretq_u16_u8(vzip2q_u8(lo,hi)));
+        vst1q_u16(fields[0]+dx,vandq_u16(nl,vld1q_u16(pre+x)));vst1q_u16(fields[0]+dx+8,vandq_u16(nh,vld1q_u16(pre+x+8)));
+        vst1q_u16(fields[1]+dx,bl);vst1q_u16(fields[1]+dx+8,bh);
+        vst1q_u16(fields[2]+dx,vreinterpretq_u16_u8(vzip1q_u8(flags,rawv)));vst1q_u16(fields[2]+dx+8,vreinterpretq_u16_u8(vzip2q_u8(flags,rawv)));
+        vst1q_u16(fields[3]+dx,vreinterpretq_u16_u8(vzip1q_u8(lo,hi)));vst1q_u16(fields[3]+dx+8,vreinterpretq_u16_u8(vzip2q_u8(lo,hi)));
     }
 }
 /* Other selector edges are rare (the encoders write 4³); prepare them per x. */
 static void ng_bank_prepare_portable(const uint8_t*row,const uint8_t*raw,const uint8_t*choices,const uint16_t*pre,int y,int z,uint16_t*const fields[4],int fast,unsigned shift){
-    if(shift==2)ng_bank_prepare_neon4(row,raw,choices,pre,y,z,fields,fast);
+    if(shift==2)ng_bank_prepare_neon4_span(row,raw,choices,pre,y,z,fields,fast,0,VCN_LC_D,VCN_LC_RP,VCN_LC_SP);
     else ng_bank_prepare_scalar(row,raw,choices,pre,y,z,fields,fast,0,VCN_LC_D,shift);
 }
 #else
@@ -289,44 +299,45 @@ __attribute__((target("avx2"))) static void ng_block_flags(const uint8_t*choices
 }
 __attribute__((target("avx2"),always_inline)) static inline void ng_bank_prepare_avx2_impl(
     const uint8_t* row,const uint8_t* raw,const uint8_t* choices,const uint16_t* pre,
-    int y,int z,const vcn_lc_par* p,uint16_t feature,uint16_t* const fields[11],int compact,int fast,int xyz_shortcut,unsigned edge){
+    int y,int z,const vcn_lc_par* p,uint16_t feature,uint16_t* const fields[11],int compact,int fast,int xyz_shortcut,unsigned edge,int first,int span,ptrdiff_t rp,ptrdiff_t sp){
     const __m256i zero=_mm256_setzero_si256(),one=_mm256_set1_epi16(1),maxbyte=_mm256_set1_epi16(255);
     const __m128i masks=_mm_setr_epi8(0,1,2,3,4,5,6,7,3,5,6,7,0,0,0,0);
     const __m256i avail=_mm256_set1_epi16(1|(y?2:0)|(z?4:0));
     const int nr=p->t.nrow;const int32_t*w=p->w[z==0];
-    for(int x=0;x<VCN_LC_D;x+=16){
+    for(int dx=0;dx<span;dx+=16){
+        const int x=first+dx;
         __m128i c8=ng_choice_pixels16(choices,x,edge);
         if(compact&&_mm_testz_si128(c8,c8)){
-            _mm256_storeu_si256((__m256i*)(fields[0]+x),zero);
-            _mm256_storeu_si256((__m256i*)(fields[1]+x),zero);
+            _mm256_storeu_si256((__m256i*)(fields[0]+dx),zero);
+            _mm256_storeu_si256((__m256i*)(fields[1]+dx),zero);
             __m256i rawv=_mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i*)(raw+x)));
-            _mm256_storeu_si256((__m256i*)(fields[2]+x),_mm256_slli_epi16(rawv,8));
-            _mm256_storeu_si256((__m256i*)(fields[3]+x),zero);
+            _mm256_storeu_si256((__m256i*)(fields[2]+dx),_mm256_slli_epi16(rawv,8));
+            _mm256_storeu_si256((__m256i*)(fields[3]+dx),zero);
             continue;
         }
         if(fast&&compact&&_mm_movemask_epi8(_mm_cmpeq_epi8(c8,_mm_set1_epi8(13)))==65535){
-            _mm256_storeu_si256((__m256i*)(fields[0]+x),_mm256_loadu_si256((const __m256i*)(pre+x)));
-            _mm256_storeu_si256((__m256i*)(fields[1]+x),zero);
+            _mm256_storeu_si256((__m256i*)(fields[0]+dx),_mm256_loadu_si256((const __m256i*)(pre+x)));
+            _mm256_storeu_si256((__m256i*)(fields[1]+dx),zero);
             __m256i flags=_mm256_set1_epi16(11);
             if(!x)flags=_mm256_and_si256(flags,_mm256_setr_epi16(9,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11));
             __m256i rawv=_mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i*)(raw+x)));
             flags=_mm256_or_si256(flags,_mm256_slli_epi16(rawv,8));
-            _mm256_storeu_si256((__m256i*)(fields[2]+x),flags);
-            _mm256_storeu_si256((__m256i*)(fields[3]+x),zero);
+            _mm256_storeu_si256((__m256i*)(fields[2]+dx),flags);
+            _mm256_storeu_si256((__m256i*)(fields[3]+dx),zero);
             continue;
         }
         if(xyz_shortcut&&compact&&_mm_movemask_epi8(_mm_cmpeq_epi8(c8,_mm_set1_epi8(23)))==65535&&x&&y&&z){
 #define NG_XYZ_LOAD(O) _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i*)(row+x+(O))))
-            __m256i b=NG_XYZ_LOAD(-VCN_LC_RP),c=NG_XYZ_LOAD(-VCN_LC_SP);
-            __m256i base=_mm256_sub_epi16(_mm256_add_epi16(b,c),_mm256_add_epi16(NG_XYZ_LOAD(-VCN_LC_RP-1),NG_XYZ_LOAD(-VCN_LC_SP-1)));
-            base=_mm256_add_epi16(base,_mm256_sub_epi16(NG_XYZ_LOAD(-VCN_LC_SP-VCN_LC_RP-1),NG_XYZ_LOAD(-VCN_LC_SP-VCN_LC_RP)));
+            __m256i b=NG_XYZ_LOAD(-rp),c=NG_XYZ_LOAD(-sp);
+            __m256i base=_mm256_sub_epi16(_mm256_add_epi16(b,c),_mm256_add_epi16(NG_XYZ_LOAD(-rp-1),NG_XYZ_LOAD(-sp-1)));
+            base=_mm256_add_epi16(base,_mm256_sub_epi16(NG_XYZ_LOAD(-sp-rp-1),NG_XYZ_LOAD(-sp-rp)));
             __m256i rawv=_mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i*)(raw+x)));
             __m256i flags=_mm256_set1_epi16(7);
             flags=_mm256_or_si256(flags,_mm256_slli_epi16(rawv,8));
-            _mm256_storeu_si256((__m256i*)(fields[0]+x),_mm256_loadu_si256((const __m256i*)(pre+x)));
-            _mm256_storeu_si256((__m256i*)(fields[1]+x),base);
-            _mm256_storeu_si256((__m256i*)(fields[2]+x),flags);
-            _mm256_storeu_si256((__m256i*)(fields[3]+x),_mm256_or_si256(_mm256_min_epu16(b,c),_mm256_slli_epi16(_mm256_max_epu16(b,c),8)));
+            _mm256_storeu_si256((__m256i*)(fields[0]+dx),_mm256_loadu_si256((const __m256i*)(pre+x)));
+            _mm256_storeu_si256((__m256i*)(fields[1]+dx),base);
+            _mm256_storeu_si256((__m256i*)(fields[2]+dx),flags);
+            _mm256_storeu_si256((__m256i*)(fields[3]+dx),_mm256_or_si256(_mm256_min_epu16(b,c),_mm256_slli_epi16(_mm256_max_epu16(b,c),8)));
 #undef NG_XYZ_LOAD
             continue;
         }
@@ -339,18 +350,18 @@ __attribute__((target("avx2"),always_inline)) static inline void ng_bank_prepare
 #define NG_BANK_HAS(B) _mm256_cmpeq_epi16(_mm256_and_si256(mask,_mm256_set1_epi16(B)),_mm256_set1_epi16(B))
 #define NG_BANK_LOAD(O) _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i*)(row+x+(O))))
         __m256i hasy=NG_BANK_HAS(2),hasz=NG_BANK_HAS(4);
-        __m256i b=_mm256_and_si256(hasy,NG_BANK_LOAD(-VCN_LC_RP));
-        __m256i c=_mm256_and_si256(hasz,NG_BANK_LOAD(-VCN_LC_SP));
+        __m256i b=_mm256_and_si256(hasy,NG_BANK_LOAD(-rp));
+        __m256i c=_mm256_and_si256(hasz,NG_BANK_LOAD(-sp));
         __m256i base=_mm256_add_epi16(b,c);
-        base=_mm256_sub_epi16(base,_mm256_and_si256(NG_BANK_HAS(3),NG_BANK_LOAD(-VCN_LC_RP-1)));
-        base=_mm256_sub_epi16(base,_mm256_and_si256(NG_BANK_HAS(5),NG_BANK_LOAD(-VCN_LC_SP-1)));
-        base=_mm256_sub_epi16(base,_mm256_and_si256(NG_BANK_HAS(6),NG_BANK_LOAD(-VCN_LC_SP-VCN_LC_RP)));
-        base=_mm256_add_epi16(base,_mm256_and_si256(NG_BANK_HAS(7),NG_BANK_LOAD(-VCN_LC_SP-VCN_LC_RP-1)));
+        base=_mm256_sub_epi16(base,_mm256_and_si256(NG_BANK_HAS(3),NG_BANK_LOAD(-rp-1)));
+        base=_mm256_sub_epi16(base,_mm256_and_si256(NG_BANK_HAS(5),NG_BANK_LOAD(-sp-1)));
+        base=_mm256_sub_epi16(base,_mm256_and_si256(NG_BANK_HAS(6),NG_BANK_LOAD(-sp-rp)));
+        base=_mm256_add_epi16(base,_mm256_and_si256(NG_BANK_HAS(7),NG_BANK_LOAD(-sp-rp-1)));
         __m256i lo=_mm256_min_epu16(_mm256_blendv_epi8(maxbyte,b,hasy),_mm256_blendv_epi8(maxbyte,c,hasz));
         __m256i clamp=_mm256_and_si256(one,_mm256_and_si256(_mm256_cmpgt_epi16(m,_mm256_set1_epi16(7)),_mm256_cmpeq_epi16(mask,original)));
         __m256i f=_mm256_andnot_si256(_mm256_cmpeq_epi16(m,zero),_mm256_set1_epi16(feature));
         f=_mm256_blendv_epi8(_mm256_set1_epi16(256),f,isng);
-#define NG_BANK_STORE(F,V) do {_mm256_storeu_si256((__m256i*)(fields[F]+x),V);} while(0)
+#define NG_BANK_STORE(F,V) do {_mm256_storeu_si256((__m256i*)(fields[F]+dx),V);} while(0)
         NG_BANK_STORE(0,_mm256_and_si256(isng,_mm256_loadu_si256((const __m256i*)(pre+x))));
         if(compact){
             NG_BANK_STORE(1,base);
@@ -377,7 +388,7 @@ __attribute__((target("avx2"))) static void ng_bank_prepare_avx2(
     const uint8_t*row,const uint8_t*raw,const uint8_t*choices,const uint16_t*pre,int y,int z,const vcn_lc_par*p,uint16_t feature,uint16_t*const fields[11],int compact,int fast,int xyz_shortcut){
     const unsigned edge=ng_choice_edge;
     /* Keep constant instantiations for the three live preparation layouts. */
-#define NG_PREP(C,X) do { if(edge==4)ng_bank_prepare_avx2_impl(row,raw,choices,pre,y,z,p,feature,fields,C,fast,X,4);else ng_bank_prepare_avx2_impl(row,raw,choices,pre,y,z,p,feature,fields,C,fast,X,edge); } while(0)
+#define NG_PREP(C,X) do { if(edge==4)ng_bank_prepare_avx2_impl(row,raw,choices,pre,y,z,p,feature,fields,C,fast,X,4,0,VCN_LC_D,VCN_LC_RP,VCN_LC_SP);else ng_bank_prepare_avx2_impl(row,raw,choices,pre,y,z,p,feature,fields,C,fast,X,edge,0,VCN_LC_D,VCN_LC_RP,VCN_LC_SP); } while(0)
     if(!compact)NG_PREP(0,0);
     else if(xyz_shortcut)NG_PREP(1,1);
     else NG_PREP(1,0);
@@ -509,11 +520,12 @@ static void ng_multi_class_merge_c(const uint8_t*e,size_t ri,const uint32_t*tabl
 #if VCN_HAVE_AVX2
 __attribute__((target("avx2"))) static void ng_multi_class_merge_avx2(const uint8_t*e,size_t ri,const uint32_t*table,const uint8_t*segment,unsigned count,
     const uint16_t*q,size_t stride,uint16_t*restrict pre,uint8_t*restrict entropy_class){
+    const int width=VCN_LC_D;const size_t rp=VCN_LC_RP,sp=VCN_LC_SP;
     const __m256i mask=_mm256_set1_epi32(65535),scale=_mm256_set1_epi32(VCN_LC_AMAX);
     const __m128i spread=_mm_setr_epi8(0,0,0,0,1,1,1,1,-1,-1,-1,-1,-1,-1,-1,-1);
     __m256i act=_mm256_setzero_si256();
-    for(int x=0;x<VCN_LC_D;x+=8){
-        if(!(x&15))act=vcn_lc_activity16(e,ri+x);
+    for(int x=0;x<width;x+=8){
+        if(!(x&15))act=vcn_lc_activity16_strided(e,ri+x,rp,sp);
         __m128i a=(x&8)?_mm256_extracti128_si256(act,1):_mm256_castsi256_si128(act);
         uint16_t pair;memcpy(&pair,segment+(x>>2),2);
         const __m128i s8=_mm_shuffle_epi8(_mm_cvtsi32_si128(pair),spread),s16=_mm_cvtepu8_epi16(s8);
@@ -557,7 +569,19 @@ static void ng_bank_compact_blocks(int nl,int width,const ng_bank_compact_column
     if(homogeneous)ng_bank_compact_blocks_gv_impl(width,cols,NULL,NULL,prev,result,1,(const uint16_t(*)[32])block_w);
     else ng_bank_compact_blocks_gv_impl(width,cols,NULL,NULL,prev,result,0,(const uint16_t(*)[32])block_w);
 }
+#include "ng_hybrid_wave.h"
 static int ng_bank_reconstruct_core(void* const* states,unsigned mode,const int32_t* weights,const uint8_t* choices,uint8_t* out,const uint8_t* entropy,size_t entropy_size,const ng_decode_context*ctx){
+#ifdef NG_HYBRID_DECODE
+    /* One immutable geometry snapshot for the orchestration loop. Helpers
+     * above retain their usual geometry; tile helpers take explicit strides. */
+    const ng_geometry frame_geometry=ng_current_geometry;
+#undef VCN_LC_D
+#undef VCN_LC_Y
+#undef VCN_LC_Z
+#define VCN_LC_D frame_geometry.x
+#define VCN_LC_Y frame_geometry.y
+#define VCN_LC_Z frame_geometry.z
+#endif
     const unsigned edge=ng_choice_edge;
     const unsigned edge_shift=edge==2?1:edge==4?2:edge==8?3:edge==16?4:5;
     const unsigned count=ctx->model_count;
@@ -596,6 +620,10 @@ static int ng_bank_reconstruct_core(void* const* states,unsigned mode,const int3
     if(delta_only)for(size_t i=0;i<(size_t)((VCN_LC_D>>edge_shift))*((VCN_LC_Y>>edge_shift))*((VCN_LC_Z>>edge_shift));i++)if(choices[i]>=8){delta_only=0;break;}
     /* The direct/delta shortcut never consumes recurrence metadata. */
     if(delta_only)packed_metadata=0;
+    int tiled=0;
+#if defined(NG_HYBRID_DECODE) && (VCN_HAVE_AVX2 || VCN_HAVE_NEON)
+    tiled=full&&compact&&!packed_metadata&&!delta_only&&edge==4&&(common||multi)&&(VCN_HAVE_NEON||vcn_use_avx2());
+#endif
     if(vectorprep&&mode)for(unsigned m=1;m<12;m++){
         if(feature_model>=0&&(weights[2*m]!=weights[2*feature_model]||weights[2*m+1]!=weights[2*feature_model+1]))return -1;
         feature_model=m;common_feature[0]=weights[2*m];common_feature[1]=weights[2*m+1];
@@ -614,13 +642,13 @@ static int ng_bank_reconstruct_core(void* const* states,unsigned mode,const int3
      * same cache set on every voxel (128-wide planes otherwise alias). */
     size_t field_stride=32*VCN_LC_D+(common||compact||edge!=4?32:0);
     int nf=compact?4:11;
-    uint16_t* field_storage=full?calloc(nf*field_stride,sizeof(uint16_t)):NULL;
+    uint16_t* field_storage=full&&!tiled?calloc(nf*field_stride,sizeof(uint16_t)):NULL;
     uint16_t (*fields[11])[VCN_LC_D];
     for(int f=0;f<11;f++)fields[f]=field_storage&&f<nf?(uint16_t(*)[VCN_LC_D])(field_storage+f*field_stride):NULL;
-    uint16_t (*transposed)[32]=full?calloc(VCN_LC_D,sizeof(*transposed)):NULL;
-    ng_bank_wave_column* fullcols=full?calloc(VCN_LC_D,sizeof(*fullcols)):NULL;
-    ng_bank_compact_column* compactcols=compact?calloc(VCN_LC_D,sizeof(*compactcols)):NULL;
-    uint8_t (*fullvalues)[32]=full?calloc(VCN_LC_D,sizeof(*fullvalues)):NULL;
+    uint16_t (*transposed)[32]=full&&!tiled?calloc(VCN_LC_D,sizeof(*transposed)):NULL;
+    ng_bank_wave_column* fullcols=full&&!tiled?calloc(VCN_LC_D,sizeof(*fullcols)):NULL;
+    ng_bank_compact_column* compactcols=compact&&!tiled?calloc(VCN_LC_D,sizeof(*compactcols)):NULL;
+    uint8_t (*fullvalues)[32]=full&&!tiled?calloc(VCN_LC_D,sizeof(*fullvalues)):NULL;
     /* Scheduler waves have t=y+dl*z and consecutive z lanes. Keep only
      * the t-1/t-dl/t-dl-1 predecessors, with padding for full32-byte loads.
      * Existing raster history remains authoritative for fitted NG taps. */
@@ -631,7 +659,7 @@ static int ng_bank_reconstruct_core(void* const* states,unsigned mode,const int3
     uint8_t* history_owner=packed_metadata?calloc(1,history_depth*history_plane+63):NULL;
     uint8_t* wave_history=history_owner?(uint8_t*)(((uintptr_t)history_owner+63)&~(uintptr_t)63):history_owner;
     if(packed_metadata&&!wave_history)goto done;
-    if(!activity||((common||multi)&&!shared_pre)||(compact&&!compactcols)||(full&&(!field_storage||!transposed||!fullcols||!fullvalues))||vcn_lc_mksched(dl,&sc))goto done;
+    if(!activity||((common||multi)&&!shared_pre)||(compact&&!tiled&&!compactcols)||(full&&!tiled&&(!field_storage||!transposed||!fullcols||!fullvalues))||vcn_lc_mksched(dl,&sc))goto done;
 
     if(common){
         if(!needed_rows)goto done;
@@ -674,8 +702,8 @@ static int ng_bank_reconstruct_core(void* const* states,unsigned mode,const int3
         uint16_t prev[3][32]={{0}},row_weights[3][32]={{0}},row_feature[32]={0};int nl=sc.n[g];
         size_t ri[32],offset[32];int zs[32]={0},ys[32]={0};const uint8_t* selected[32];
         int wave_simple=0;
-        uint16_t block_rows[multi?32:1][VCN_LC_D],block_w[multi?VCN_LC_D:1][32];
-        if(multi&&!delta_only){
+        uint16_t block_rows[multi&&!tiled?32:1][VCN_LC_D],block_w[multi&&!tiled?VCN_LC_D:1][32];
+        if(multi&&!delta_only&&!tiled){
             wave_simple=1;
             for(int j=0;j<nl;j++)wave_simple&=plan.rows[((sc.row[g][j]/VCN_LC_Y)>>2)*(VCN_LC_Y>>2)+((sc.row[g][j]%VCN_LC_Y)>>2)].simple;
         }
@@ -748,7 +776,7 @@ static int ng_bank_reconstruct_core(void* const* states,unsigned mode,const int3
                 ng_multi_class_merge(h->e,ri[j],plan.table,plan.segment+block_row*(VCN_LC_D>>2),count,multi_pre+j*VCN_LC_D,(size_t)32*VCN_LC_D,
                     wave_simple?fields[0][j]:shared_pre+j*VCN_LC_D,entropy_classes[j]);
                 entropy_class_ready=1;
-                memcpy(block_rows[j],plan.weights+(size_t)(z?block_row:(VCN_LC_Y>>2)*(VCN_LC_Z>>2)+(y>>2))*VCN_LC_D,sizeof(block_rows[j]));
+                if(!tiled)memcpy(block_rows[j],plan.weights+(size_t)(z?block_row:(VCN_LC_Y>>2)*(VCN_LC_Z>>2)+(y>>2))*VCN_LC_D,sizeof(block_rows[j]));
             }else{if(common||!multi_pre)vcn_lc_apre(h->e,ri[j],activity+j*VCN_LC_D);
             if(common){
                 uint16_t* pp=shared_pre+j*VCN_LC_D;
@@ -790,11 +818,24 @@ static int ng_bank_reconstruct_core(void* const* states,unsigned mode,const int3
                 const uint8_t*sy=entropy_symbols[j];
                 uint8_t*dst=common&&compact&&!delta_only?entropy_symbols[j]:out+offset[j];
                 uint8_t*restrict er=h->e+ri[j];
+#if defined(NG_HYBRID_DECODE) && (VCN_HAVE_AVX2 || VCN_HAVE_NEON)
+                if(tiled)ng_hybrid_unmap(VCN_LC_D,sy,dst,er);else
+#endif
                 for(int x=0;x<VCN_LC_D;x++){unsigned s=sy[x];dst[x]=(uint8_t)((s>>1)^-(s&1));er[x]=(uint8_t)((s+1)>>1);}
                 vcn_lc_row_end(h->e,zs[j],ys[j]);
             }
         }
         if(delta_only)continue;
+#if defined(NG_HYBRID_DECODE) && (VCN_HAVE_AVX2 || VCN_HAVE_NEON)
+        if(tiled){
+            ng_hybrid_wave w={VCN_LC_D,VCN_LC_Y,VCN_LC_Z,nl,multi,ctx->frequent_x,
+                VCN_LC_RP,VCN_LC_SP,h,&plan,ys,zs,ri,offset,selected,entropy_symbols[0],shared_pre,
+                prev,row_weights,row_feature,out};
+            ng_hybrid_reconstruct(&w);
+            for(int j=0;j<nl;j++)vcn_lc_row_end(h->b,zs[j],ys[j]);
+            continue;
+        }
+#endif
         if(full){
             if(packed_metadata){
 #ifdef NG_HAVE_WIDE_PRE
@@ -976,3 +1017,11 @@ static int ng_bank_reconstruct_core(void* const* states,unsigned mode,const int3
     rc=0;
 done:ng_multi_plan_free(&plan);free(multi_pre);free(history_owner);free(class_table);free(needed_rows);free(ep);free(tables);free(entropy_classes);free(entropy_symbols);free(sc.row);free(sc.n);free(activity);free(shared_pre);free(field_storage);free(transposed);free(fullcols);free(compactcols);free(fullvalues);return rc;
 }
+#ifdef NG_HYBRID_DECODE
+#undef VCN_LC_D
+#undef VCN_LC_Y
+#undef VCN_LC_Z
+#define VCN_LC_D NG_X
+#define VCN_LC_Y NG_Y
+#define VCN_LC_Z NG_Z
+#endif

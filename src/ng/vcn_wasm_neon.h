@@ -125,6 +125,12 @@ NEON_INLINE uint32x4_t vorrq_u32(uint32x4_t a, uint32x4_t b) {
 NEON_INLINE int8x16_t veorq_s8(int8x16_t a, int8x16_t b) {
   return wasm_v128_xor(a, b);
 }
+NEON_INLINE uint8x16_t veorq_u8(uint8x16_t a, uint8x16_t b) {
+  return wasm_v128_xor(a, b);
+}
+NEON_INLINE uint8x16_t vrhaddq_u8(uint8x16_t a, uint8x16_t b) {
+  return wasm_u8x16_avgr(a, b);
+}
 // vbsl takes bits from a where the mask is set, else from b.
 NEON_INLINE uint8x16_t vbslq_u8(uint8x16_t m, uint8x16_t a, uint8x16_t b) {
   return wasm_v128_bitselect(a, b, m);
@@ -247,6 +253,7 @@ NEON_INLINE uint8x8_t vqmovn_u16(uint16x8_t v) {
 #define vshlq_n_s8(v, n) wasm_i8x16_shl((v), (n))
 #define vshlq_n_u32(v, n) wasm_i32x4_shl((v), (n))
 #define vshrq_n_s8(v, n) wasm_i8x16_shr((v), (n))
+#define vshrq_n_u8(v, n) wasm_u8x16_shr((v), (n))
 #define vshrq_n_u32(v, n) wasm_u32x4_shr((v), (n))
 // Rounding shift right: (v + 2^(n-1)) >> n without overflow, for 1 <= n <= 8.
 #define vrshrq_n_u8(v, n)                    \

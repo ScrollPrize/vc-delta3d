@@ -1,3 +1,6 @@
+/* Runtime geometry uses fixed-size work tiles; cube and square-XY kernels
+ * are compiled separately from this same implementation in ng_fixed.c. */
+#define NG_HYBRID_DECODE 1
 #include "residual_bridge.h"
 #include "ng_kernel_decode.h"
 /* Shared model/history storage for the integrated wavefront decoder.
@@ -23,6 +26,10 @@ void* ng_causal_create(const uint8_t* params,size_t n,int history) {
 
 #define NG_BANK_DECLARE(d) int ng_fixed##d##_bank_wave(void* const*,unsigned,const int32_t*,const uint8_t*,uint8_t*,const uint8_t*,size_t,const ng_decode_context*);
 NG_FIXED_SIZES(NG_BANK_DECLARE)
+#undef NG_BANK_DECLARE
+#define NG_BANK_DECLARE(x,y) int ng_rect##x##_##y##_bank_wave(void* const*,unsigned,const int32_t*,const uint8_t*,uint8_t*,const uint8_t*,size_t,const ng_decode_context*);
+NG_RECT_SIZES(NG_BANK_DECLARE)
+#undef NG_BANK_DECLARE
 
 int ng_choice_wave_decode(void* const*s,unsigned count,unsigned mode,const int32_t*w,const uint8_t*c,const uint8_t*banks,uint8_t*out,const uint8_t*header,size_t hn,const uint8_t*payload,size_t pn,unsigned K){
     if(count<1||count>4||mode>1||K<2||K>32||!header||!payload)return -1;
@@ -37,6 +44,11 @@ int ng_choice_wave_decode(void* const*s,unsigned count,unsigned mode,const int32
         NG_FIXED_SIZES(NG_CASE)
 #undef NG_CASE
         }
+    }
+    switch(NG_X*2048+NG_Y){
+#define NG_CASE(x,y) case x*2048+y:return ng_rect##x##_##y##_bank_wave(s,mode,w,c,out,header,hn,&ctx);
+    NG_RECT_SIZES(NG_CASE)
+#undef NG_CASE
     }
     return ng_bank_reconstruct_core(s,mode,w,c,out,header,hn,&ctx);
 }

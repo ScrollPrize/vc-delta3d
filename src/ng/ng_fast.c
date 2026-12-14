@@ -50,13 +50,13 @@ static double metadata_cost(const vc_ng_fit *fit)
     return vc_ng_model_cost(&m,fit?1:0,&c,1);
 }
 
-int vc_ng_fast_encode(const uint8_t *src, unsigned d, const vc_ng_tuning *tuning, uint8_t *out, size_t cap, size_t *written)
+int vc_ng_fast_encode(const uint8_t *src, ng_geometry g, const vc_ng_tuning *tuning, uint8_t *out, size_t cap, size_t *written)
 {
-    if (!src || !tuning || !out || !written || !ng_geometry_valid(d,d,d)) return -1;
+    if (!src || !tuning || !out || !written || !ng_geometry_valid(g.x,g.y,g.z)) return -1;
     const ng_geometry saved_geometry = ng_current_geometry;
     const unsigned saved_edge = ng_choice_edge;
-    const size_t full_n = (size_t)d * d * d;
-    const unsigned sd = d > 32 ? 32 : d;
+    const size_t full_n = ng_voxels(g);
+    const unsigned sd = 32;
     const size_t n = (size_t)sd * sd * sd;
     const unsigned scale = (unsigned)(full_n / n);
     vc_ng_occupancy full = {0}, screen = {0};
@@ -71,23 +71,23 @@ int vc_ng_fast_encode(const uint8_t *src, unsigned d, const vc_ng_tuning *tuning
     double screening[12], costs[5];
     unsigned top[2] = {0,0}, options[5], option_count = 1, chosen = 0;
     int rc = -1, activity_ready = 0;
-    ng_current_geometry = (ng_geometry){(int)d,(int)d,(int)d};
+    ng_current_geometry = g;
     ng_choice_edge = 4;
-    if (!vc_ng_scan(&full,src,d)) goto done;
+    if (!vc_ng_scan(&full,src,g)) goto done;
     if (full.count == full.blocks) {
-        if (!vc_ng_frame_all_zero(d,&frame,&frame_size)) goto done;
+        if (!vc_ng_frame_all_zero(g,&frame,&frame_size)) goto done;
         goto finish;
     }
     selected = calloc(full.blocks,1);
     if (!selected) goto done;
     const uint8_t *sample = src;
-    if (d > 32) {
+    if (ng_voxels(g)>32768) {
         proxy = malloc(n);
-        if (!proxy || vc_ng_screen_proxy(src,d,full.count?full.empty:NULL,proxy)) goto done;
+        if (!proxy || vc_ng_screen_proxy(src,g,full.count?full.empty:NULL,proxy)) goto done;
         sample = proxy;
     }
     ng_current_geometry = (ng_geometry){(int)sd,(int)sd,(int)sd};
-    if (full.count && !vc_ng_scan(&screen,sample,sd)) goto done;
+    if (full.count && !vc_ng_scan(&screen,sample,ng_cube(sd))) goto done;
     classes = malloc(full_n);
     activity = malloc(full_n * sizeof(*activity));
     if (!classes || !activity) goto done;
@@ -95,7 +95,7 @@ int vc_ng_fast_encode(const uint8_t *src, unsigned d, const vc_ng_tuning *tuning
         candidate[m] = malloc(n);
         if (!candidate[m]) goto done;
     }
-    vc_ng_fixed_candidates(sample,candidate,sd,4095);
+    vc_ng_fixed_candidates(sample,candidate,ng_cube(sd),4095);
     for (unsigned m = 0; m < 12; ++m) {
         if (!statistics(candidate[m],screen.mask,n,activity,classes,thresholds,counts,histogram)) goto done;
         double cost = 0;
@@ -104,7 +104,7 @@ int vc_ng_fast_encode(const uint8_t *src, unsigned d, const vc_ng_tuning *tuning
     }
     /* Stable ascending predictor ID resolves equal histogram costs. */
     vc_ng_top_two(screening,top);
-    int cfg[6] = {3,3,tuning->reach,16,tuning->taps,d>32?4:128};
+    int cfg[6] = {3,3,tuning->reach,16,tuning->taps,ng_voxels(g)>32768?4:128};
     session = ng_fit_session_create();
     if (!session) goto done;
     for (unsigned k = 0; k < 2; ++k)
@@ -133,15 +133,15 @@ int vc_ng_fast_encode(const uint8_t *src, unsigned d, const vc_ng_tuning *tuning
     chosen = options[chosen];
     unsigned predictor = chosen % 12;
     const int learned = chosen >= 12;
-    if (d > 32) {
-        ng_current_geometry = (ng_geometry){(int)d,(int)d,(int)d};
+    if (ng_voxels(g)>32768) {
+        ng_current_geometry = g;
         for (unsigned m = 0; m < 12; ++m) {free(candidate[m]);candidate[m]=NULL;}
         unsigned fixed_mask = (1u<<predictor) | (full.count?1u:0u);
         for (unsigned m = 0; m < 12; ++m) if (fixed_mask & (1u<<m)) {
             candidate[m] = malloc(full_n);
             if (!candidate[m]) goto done;
         }
-        vc_ng_fixed_candidates(src,candidate,d,fixed_mask);
+        vc_ng_fixed_candidates(src,candidate,g,fixed_mask);
         if (learned) {
             cfg[5] = tuning->stride;
             if (!vc_ng_fit_input(&final_fit,src,cfg,candidate[predictor],full.mask,NULL,
@@ -193,7 +193,7 @@ int vc_ng_fast_encode(const uint8_t *src, unsigned d, const vc_ng_tuning *tuning
         for (size_t b=0;b<full.blocks;++b) if (full.empty[b]) selected[b]=(uint8_t)count;
         ++count;
     }
-    if (!vc_ng_frame_encode(d,4,1,&model,learned?1:0,menu,count,selected,symbols,final_thresholds,16,classes,&frame,&frame_size)) goto done;
+    if (!vc_ng_frame_encode_shape(g.x,g.y,g.z,4,1,&model,learned?1:0,menu,count,selected,symbols,final_thresholds,16,classes,&frame,&frame_size)) goto done;
 finish:
     if (frame_size>cap) goto done;
     memcpy(out,frame,frame_size);*written=frame_size;rc=0;

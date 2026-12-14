@@ -1,4 +1,13 @@
 /* Same predictor arithmetic, optional in-register activity/bias/class finish. */
+#ifdef NG_HYBRID_DECODE
+#undef NG_PNAME
+#define NG_PSPAN 64
+#ifdef NG_PFUSED
+#define NG_PNAME ng_pre_class_tile64
+#else
+#define NG_PNAME ng_pre_wide_tile64
+#endif
+#endif
 #define NG_PATTR __attribute__((target("avx512f,avx512bw")))
 #define NG_PV __m512i
 #define NG_PWIDTH 64
@@ -24,4 +33,22 @@
 } while(0)
 #endif
 #include "ng_pre_vector.h"
+#ifdef NG_HYBRID_DECODE
+#undef NG_PSPAN
+/* Keep the 64-voxel predictor and optional class fusion intact. Only the
+ * outer walk uses runtime geometry; neither path falls back to AVX2. */
+__attribute__((target("avx512f,avx512bw"))) static void
+#ifdef NG_PFUSED
+ng_pre_class_fused(const uint8_t*row,const vcn_lc_plist*pl,uint16_t bias,uint16_t*pre,unsigned needed,
+                  const uint8_t*e,size_t ri,const uint32_t*table,uint8_t*classes){
+    const int width=VCN_LC_D;
+    for(int x=0;x<width;x+=64)ng_pre_class_tile64(row+x,pl,bias,pre+x,(needed>>(x>>5))&3u,e,ri+x,table,classes+x);
+}
+#else
+vcn_lc_pre_avx512_impl(const uint8_t*row,const vcn_lc_plist*pl,uint16_t bias,uint16_t*pre,unsigned needed){
+    const int width=VCN_LC_D;
+    for(int x=0;x<width;x+=64)ng_pre_wide_tile64(row+x,pl,bias,pre+x,(needed>>(x>>5))&3u);
+}
+#endif
+#endif
 #undef NG_PFUSED

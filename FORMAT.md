@@ -10,14 +10,15 @@ encoder preset or any Zarr-side metadata.
 
 | Magic | What it is | Written for |
 |---|---|---|
-| `NCF1` | One preset-coded uint8 field (the NG/Delta3D frame) | A single cubic uint8 chunk, 32-aligned, edge ≤ 256, preset fast…slower |
-| `NGI1` | Index over several NCF1 leaves (channels and/or spatial partitions) | Multi-channel, rectangular or larger uint8 chunks, preset fast…slower |
-| `D3D1` | Original Delta3D: delta filter + rANS, scalar (v1) or per-channel (v2) | `preset=delta`, uint16/int16, quantization > 1, or dimensions not divisible by 32 |
+| `NCF1` | One preset-coded uint8 field (the NG/Delta3D frame) | A single 32-aligned uint8 field, X ≤ 1024 and Y×Z ≤ 65536 |
+| `NGI1` | Index over NCF1 leaves (channels and/or spatial partitions) | Multi-channel, explicitly indexed or oversized 32-aligned uint8 chunks |
+| `NGI2` | Logical-shape index over padded NCF1 leaves | Odd-sized uint8 chunks or partitions with non-32-aligned cuts |
+| `D3D1` | Original Delta3D: delta filter + rANS, scalar (v1) or per-channel (v2) | `preset=delta`, uint16/int16, or quantization > 1 |
 
 How they relate:
 
 ```
-NGI1  prefix | tree template | leaf lengths | leaf | leaf | ...
+NGI1/2  prefix | tree template | leaf lengths | leaf | leaf | ...
                                               │
                                               └─ NCF1 frame without its 4-byte magic
 
@@ -28,12 +29,12 @@ D3D1  v1: 20-byte header | rANS payload
 ```
 
 - **NCF1 is the codec.** All preset compression happens in NCF1 frames.
-- **NGI1 is only an index.** It holds geometry and byte lengths so a reader can
+- **NGI1/NGI2 are indexes.** They hold geometry and byte lengths so a reader can
   fetch and decode one channel or region by byte range. It never changes how a
   leaf is coded, and it only contains NCF1 leaves.
 - **D3D1 is the separate original Delta3D codec.** It covers inputs that NCF1
-  cannot represent (16-bit, quantized, unaligned shapes) and stays readable for
-  data written by earlier releases. D3D1 and NCF1/NGI1 are never nested inside
+  cannot represent (16-bit, quantized) and stays readable for odd-sized data
+  written by earlier releases. D3D1 and NCF1/NGI1/NGI2 are never nested inside
   each other.
 
 Conventions used below: integers are little-endian; a *varint* is an unsigned
@@ -248,9 +249,10 @@ take 40 index bytes + 32 leaf-prefix bytes = 72 bytes of framing.
 ### 2.5 Encoder and API notes
 
 - Default multi-channel encoding is a channel repeat around one spatial
-  partition. Rectangular or large inputs are split into cubic leaves.
-  Explicit plans may use any splits and repeats but must produce cubic leaves;
-  readers accept rectangular leaves.
+  partition. Cubic and rectangular leaves use the same preset encoder.
+  Spatial splitting is needed only beyond X ≤ 1024 and Y×Z ≤ 65536.
+  Explicit plans may use any valid splits and repeats; all extents are
+  multiples of 32 for NGI1. Other plans use NGI2, described below.
 - The API describes plans as `(axis, cut)` pairs with axis numbers that differ
   from the wire tags: 0/1/2 split Z/Y/X, 3 split channels, 4 leaf,
   5/6/7 repeat Z/Y/X, 8 repeat channels; for repeats, `cut` is the count.
@@ -263,6 +265,50 @@ take 40 index bytes + 32 leaf-prefix bytes = 72 bytes of framing.
 - Readers check cuts, repeat expansion (bounded by the number of length
   entries), overflow, geometry, coverage and the exact object length before
   decoding any payload. There is no checksum.
+
+### 2.6 NGI2: logical extents and padded leaves
+
+NGI2 changes only the magic and the units of the existing spatial fields:
+
+| Field | NGI1 | NGI2 |
+|---|---|---|
+| Magic | `NGI1` | `NGI2` |
+| Root Z/Y/X | `dimension / 32 - 1` | `logical_dimension - 1` |
+| Spatial split operand | `first_child_extent / 32 - 1` | `logical_first_child_extent - 1` |
+
+All are the same unsigned-varint fields. Flags, channel counts, repeat counts,
+tree tags, leaf lengths and payloads are unchanged. No crop arrays, additional
+shape fields, or new leaf codec are added. NGI1 retains its original units and
+alignment checks. NGI2 permits any positive logical dimensions and cuts;
+repetitions must still divide their parent exactly. Logical leaves are disjoint
+and tile the logical root completely.
+
+For each leaf, NCF1 stores the **coding** dimensions: each logical dimension
+rounded up to the next multiple of 32. The coded shape must satisfy the NCF1
+limits. The decoder checks that it matches this rounding, decodes the unchanged
+NCF1 payload, and retains only `[0:Z, 0:Y, 0:X]` of the logical leaf. Padding is
+only at high-axis ends. Leaf origins and shapes exposed by the index API refer
+to logical data; `decoded_bytes` excludes padding. Independent leaf decode
+likewise takes a logical-size output buffer and crops automatically.
+
+The encoder replicates the boundary within partial 4-cube selector blocks and
+zeros wholly outside blocks. Padding values are an encoder choice, not part of
+the format contract. The selected preset fits/encodes the entire padded field.
+Fully aligned trees still use NGI1 and aligned scalar frames still use NCF1,
+without new overhead. A one-leaf NGI2 with dimensions <=128 and a 16 KiB–2 MiB
+leaf has a 17-byte index, replacing the standalone leaf's 4-byte magic: **13
+additional bytes** in total. Larger dimension varints can add bytes.
+This is container-versus-standalone-leaf overhead, not NGI2-versus-NGI1
+overhead: for the same tree and payload lengths with dimensions <=128, both
+index versions occupy the same number of bytes. NGI2 changes the spatial
+field units, not the number of fields.
+
+The C/C++/Python API signatures and struct layouts are unchanged. The decoder
+uses the caller's final buffer directly for contiguous, unpadded regions;
+otherwise it reuses one padded workspace across leaves and crops/scatters
+straight to the destination. It does not build an intermediate logical leaf
+or copy the encoded payload. New readers accept both index versions; old
+readers reject NGI2 rather than mistaking logical dimensions for coding ones.
 
 ---
 
@@ -309,7 +355,7 @@ the inverse filter in X, Y, Z order.
 ### 3.3 Alternate magic
 
 `vc_decompress_with_magic` reads D3D1-layout frames written under a different
-magic (for example `VCZ1`). It applies only to this layout, not to NCF1/NGI1.
+magic (for example `VCZ1`). It applies only to this layout, not to NCF1/NGI1/NGI2.
 
 ---
 
@@ -317,6 +363,7 @@ magic (for example `VCZ1`). It applies only to this layout, not to NCF1/NGI1.
 
 - Decoding depends only on the bytes: magic, header fields and lengths.
 - D3D1 v1/v2 frames from all releases remain readable.
+- NGI2 extends the index for odd logical shapes; NGI1 and NCF1 remain unchanged.
 - NCF1 and NGI1 are the 0.3.0 formats. Formats that 0.3.0 dropped (LPC frames
   from 0.2.0, earlier experimental NCF1 variants, NGC2/NGX2 containers) are
   rejected explicitly, not misread.

@@ -125,6 +125,9 @@ if(VC_DELTA3D_BUILD_TESTS)
 
     add_executable(vc_delta3d_tests tests/test_codec.cpp)
     target_link_libraries(vc_delta3d_tests PRIVATE vc_delta3d::vc_delta3d vc_delta3d_doctest)
+    if(VC_DELTA3D_BUILD_NG)
+        target_compile_definitions(vc_delta3d_tests PRIVATE VC_DELTA3D_MODERN=1)
+    endif()
     add_test(NAME vc_delta3d_tests COMMAND vc_delta3d_tests)
 
 endif()

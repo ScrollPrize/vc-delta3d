@@ -5,16 +5,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-int vc_ng_scan(vc_ng_occupancy *o,const uint8_t *src,unsigned d)
+int vc_ng_scan(vc_ng_occupancy *o,const uint8_t *src,ng_geometry g)
 {
-    o->blocks=(size_t)(d/4)*(d/4)*(d/4);
+    o->blocks=ng_voxels(g)/64;
     o->empty=malloc(o->blocks);
     if(!o->empty)return 0;
-    o->count=vc_ng_zero_scan(src,d,o->empty);
+    o->count=vc_ng_zero_scan(src,g,o->empty);
     if(o->count){
-        o->mask=malloc((size_t)d*d*d);
+        o->mask=malloc(ng_voxels(g));
         if(!o->mask)return 0;
-        vc_ng_zero_mask(d,o->empty,o->mask);
+        vc_ng_zero_mask(g,o->empty,o->mask);
     }
     return 1;
 }

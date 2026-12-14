@@ -2,11 +2,12 @@
 #define VC_NG_SEARCH_H
 #include <stdint.h>
 #include <stddef.h>
+#include "ng_geometry.h"
 typedef struct {
     uint8_t *empty, *mask;
     size_t count, blocks;
 } vc_ng_occupancy;
-int vc_ng_scan(vc_ng_occupancy*,const uint8_t*,unsigned);
+int vc_ng_scan(vc_ng_occupancy*,const uint8_t*,ng_geometry);
 /* Stable predictor-ID tie breaking, shared by all screens. */
 void vc_ng_top_two(const double[12],unsigned[2]);
 typedef struct {
