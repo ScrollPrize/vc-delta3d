@@ -37,7 +37,8 @@ pub const fn vc_preset_valid(preset: c_uint) -> bool {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct vc_encode_options {
-    /// Z, Y, X in elements.
+    /// Logical Z, Y, X in elements; any positive extents within size limits.
+    /// Non-aligned uint8 leaves are padded internally and cropped on decode.
     pub shape: [u32; 3],
     /// 0: scalar frame; >= 1: channel container.
     pub channels: u32,
@@ -66,6 +67,7 @@ pub const VC_LEAF_CHOICE: c_uint = 16;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct vc_indexed_leaf {
     pub channel: u32,
+    /// Logical origin and shape in Z, Y, X order (excluding leaf padding).
     pub origin: [u32; 3],
     pub shape: [u32; 3],
     pub codec: c_uint,
@@ -88,7 +90,8 @@ pub struct vc_chunk_index {
 }
 
 /// Preorder partition node: axes 0/1/2 spatial, 3 channel, 4 leaf; 5/6/7/8
-/// repeat Z/Y/X/channel. See `indexed.h` for the cut semantics.
+/// repeat Z/Y/X/channel. Spatial cuts are logical voxel extents, not units of
+/// 32. Repeats must divide their parent exactly. See `indexed.h`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct vc_partition_node {
@@ -121,8 +124,9 @@ extern "C" {
     ) -> c_int;
     pub fn vc_quantize(data: *mut c_void, len: usize, element_size: c_uint, width: c_uint) -> c_int;
 
-    /// An empty plan (`nodes == 0`) selects the canonical channel/cubic
-    /// partition. On success release `*out` with [`vc_free`].
+    /// An empty plan (`nodes == 0`) partitions channels, subdividing spatially
+    /// only beyond padded leaf limits. Aligned trees use NGI1; others use NGI2.
+    /// On success release `*out` with [`vc_free`].
     pub fn vc_indexed_encode(
         src: *const u8,
         src_len: usize,
@@ -140,6 +144,7 @@ extern "C" {
     /// On success the index owns its leaves; release with [`vc_index_free`].
     pub fn vc_index_read(header: *const u8, header_len: usize, object_bytes: u64, index: *mut vc_chunk_index) -> c_int;
     pub fn vc_index_free(index: *mut vc_chunk_index);
+    /// Decode/crop to caller storage of exactly the leaf's logical byte count.
     pub fn vc_indexed_leaf_decode(
         payload: *const u8,
         payload_len: usize,

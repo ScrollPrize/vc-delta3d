@@ -45,6 +45,16 @@ The bindings mirror `include/vc_delta3d/codec.h` and
 `include/vc_delta3d/indexed.h`; those headers and `FORMAT.md` are the
 reference.
 
+Input dimensions need not be cubic, powers of two or multiples of 32.
+Lossless uint8 presets use rectangular NCF1 leaves, padded internally where
+needed. NGI2 records the logical shape and decode crops automatically; NGI1
+remains the aligned index. The output size reported by `vc_frame_inspect`
+and the shapes exposed by the index API exclude padding. Old Delta3D frames
+remain readable; `VC_DELTA`, 16-bit data and quantization use that legacy codec.
+
+Caller-owned decode buffers can be reused. Internal scratch is reused within
+each call, not retained between calls; there is no persistent workspace API.
+
 Every function returns 1 on success and 0 on failure. A failed decode may
 already have written to the output buffer, so discard it unless the call
 returned 1.

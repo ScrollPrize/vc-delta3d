@@ -1,5 +1,5 @@
-// VC-Delta3D codec coverage: D3D1 delta + rANS roundtrips and
-// corrupt/mismatched payload handling.
+// Legacy framing tests explicitly select Delta; default odd inputs use NGI2.
+// Also cover preset dispatch and corrupt/mismatched payload handling.
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
@@ -74,7 +74,8 @@ TEST_CASE("D3D1 roundtrip uint8")
 {
     const std::array<int, 3> shape{8, 6, 10};
     const auto input = smoothVolume(shape, 1);
-    const auto compressed = vc_delta3d::compress(asSpan(input), shape, 1);
+    const auto compressed = vc_delta3d::compress(asSpan(input), shape, 1, 1,
+                                                vc_delta3d::Predictor::Delta);
 
     REQUIRE(compressed.size() > 20);
     CHECK(static_cast<char>(compressed[0]) == 'D');
@@ -97,6 +98,29 @@ TEST_CASE("D3D1 roundtrip uint16")
     CHECK(*decoded == input);
 }
 
+#ifdef VC_DELTA3D_MODERN
+TEST_CASE("Default odd uint8 shape uses NGI2 and logical-size output")
+{
+    const std::array<int, 3> shape{31, 33, 35};
+    const auto input = smoothVolume(shape, 1);
+    const auto encoded = vc_delta3d::compress(asSpan(input), shape, 1);
+    REQUIRE(encoded.size() >= 4);
+    CHECK(std::memcmp(encoded.data(), "NGI2", 4) == 0);
+    CHECK_FALSE(vc_delta3d::deltaMask(asSpan(encoded)).has_value());
+    std::vector<std::byte> output(input.size());
+    for (int repeat = 0; repeat < 2; ++repeat) {
+        std::fill(output.begin(), output.end(), std::byte{0xA5});
+        REQUIRE(vc_delta3d::decompressInto(asSpan(encoded), output));
+        CHECK(output == input);
+    }
+    // The explicit legacy codec still supports exactly this odd input.
+    const auto legacy = vc_delta3d::compress(asSpan(input), shape, 1, 1,
+                                            vc_delta3d::Predictor::Delta);
+    CHECK(std::memcmp(legacy.data(), "D3D1", 4) == 0);
+    CHECK(vc_delta3d::decompress(asSpan(legacy), input.size()) == input);
+}
+#endif
+
 TEST_CASE("D3D1 roundtrip single-voxel and flat shapes")
 {
     for (const auto shape : {std::array<int, 3>{1, 1, 1},
@@ -104,7 +128,8 @@ TEST_CASE("D3D1 roundtrip single-voxel and flat shapes")
                              std::array<int, 3>{16, 1, 1},
                              std::array<int, 3>{1, 16, 1}}) {
         const auto input = smoothVolume(shape, 1);
-        const auto compressed = vc_delta3d::compress(asSpan(input), shape, 1);
+        const auto compressed = vc_delta3d::compress(asSpan(input), shape, 1, 1,
+                                                    vc_delta3d::Predictor::Delta);
         const auto decoded = vc_delta3d::decompress(asSpan(compressed), input.size());
         REQUIRE(decoded.has_value());
         CHECK(*decoded == input);
@@ -161,7 +186,8 @@ TEST_CASE("Quantization width is reported for all payload generations")
     const std::array<int, 3> shape{4, 4, 4};
     const auto input = smoothVolume(shape, 1);
 
-    auto lossless = vc_delta3d::compress(asSpan(input), shape, 1);
+    auto lossless = vc_delta3d::compress(asSpan(input), shape, 1, 1,
+                                        vc_delta3d::Predictor::Delta);
     CHECK(vc_delta3d::quantization(asSpan(lossless)) == vc_delta3d::kQuantizationLossless);
 
     // Payloads written before quantization existed carry 0 in byte 6 and
@@ -187,7 +213,8 @@ TEST_CASE("rANS marker and delta mask are recorded")
     for (const std::size_t elemSize : {std::size_t{1}, std::size_t{2}}) {
         const auto input = smoothVolume(shape, elemSize);
         const auto encoded =
-            vc_delta3d::compress(asSpan(input), shape, elemSize);
+            vc_delta3d::compress(asSpan(input), shape, elemSize, 1,
+                                 vc_delta3d::Predictor::Delta);
         CHECK((static_cast<int>(encoded[7]) & 0x0F) == 1);
         CHECK((static_cast<int>(encoded[7]) & 0x80) == 0x80);
         CHECK(vc_delta3d::deltaMask(asSpan(encoded)).has_value());
@@ -222,7 +249,8 @@ TEST_CASE("Per-chunk delta mask roundtrips on directional data")
                     }
                     input[i++] = static_cast<std::byte>(v & 0xFF);
                 }
-        const auto compressed = vc_delta3d::compress(asSpan(input), shape, 1);
+        const auto compressed = vc_delta3d::compress(asSpan(input), shape, 1, 1,
+                                                    vc_delta3d::Predictor::Delta);
         const auto mask = vc_delta3d::deltaMask(asSpan(compressed));
         REQUIRE(mask.has_value());
         CHECK(*mask >= 0);
@@ -259,7 +287,8 @@ TEST_CASE("rANS handles degenerate and incompressible payloads")
     // Constant chunk: a single symbol owns the whole frequency table.
     const std::array<int, 3> shape{16, 16, 16};
     std::vector<std::byte> zeros(16 * 16 * 16, std::byte{0});
-    const auto czero = vc_delta3d::compress(asSpan(zeros), shape, 1);
+    const auto czero = vc_delta3d::compress(asSpan(zeros), shape, 1, 1,
+                                           vc_delta3d::Predictor::Delta);
     const auto dzero = vc_delta3d::decompress(asSpan(czero), zeros.size());
     REQUIRE(dzero.has_value());
     CHECK(*dzero == zeros);
@@ -269,7 +298,8 @@ TEST_CASE("rANS handles degenerate and incompressible payloads")
     std::vector<std::byte> noise(16 * 16 * 16);
     std::mt19937 rng(99);
     for (auto& b : noise) b = static_cast<std::byte>(rng() & 0xFF);
-    const auto cnoise = vc_delta3d::compress(asSpan(noise), shape, 1);
+    const auto cnoise = vc_delta3d::compress(asSpan(noise), shape, 1, 1,
+                                            vc_delta3d::Predictor::Delta);
     const auto dnoise = vc_delta3d::decompress(asSpan(cnoise), noise.size());
     REQUIRE(dnoise.has_value());
     CHECK(*dnoise == noise);
@@ -279,7 +309,8 @@ TEST_CASE("Corrupt rANS payloads and invalid markers return nullopt")
 {
     const std::array<int, 3> shape{8, 8, 8};
     const auto input = smoothVolume(shape, 1);
-    const auto good = vc_delta3d::compress(asSpan(input), shape, 1);
+    const auto good = vc_delta3d::compress(asSpan(input), shape, 1, 1,
+                                          vc_delta3d::Predictor::Delta);
     REQUIRE(vc_delta3d::decompress(asSpan(good), input.size()).has_value());
 
     // Truncated stream.
@@ -327,7 +358,8 @@ TEST_CASE("Alternate wire magic decodes without rewriting the input")
 {
     const std::array<int, 3> shape{4, 5, 6};
     const auto input = smoothVolume(shape, 1);
-    auto encoded = vc_delta3d::compress(asSpan(input), shape, 1);
+    auto encoded = vc_delta3d::compress(asSpan(input), shape, 1, 1,
+                                       vc_delta3d::Predictor::Delta);
     constexpr vc_delta3d::WireMagic alternateMagic{
         std::byte{'A'}, std::byte{'L'}, std::byte{'T'}, std::byte{'1'}};
     std::copy(alternateMagic.begin(), alternateMagic.end(), encoded.begin());
@@ -374,7 +406,7 @@ std::vector<std::byte> scrollLikeVolume(std::array<int, 3> shape, unsigned seed)
 
 } // namespace
 
-TEST_CASE("Multi-channel containers roundtrip in both layouts")
+TEST_CASE("Legacy multi-channel containers roundtrip in both layouts")
 {
     const std::array<int, 3> shape{6, 5, 7};
     for (std::size_t elemSize : {std::size_t{1}, std::size_t{2}})
@@ -385,7 +417,8 @@ TEST_CASE("Multi-channel containers roundtrip in both layouts")
                                          : vc_delta3d::ChannelLayout::First;
                 const auto input = channelVolume(shape, channels, elemSize, last);
                 const auto packed = vc_delta3d::compressChannels(asSpan(input), shape, channels,
-                                                                 layout, elemSize);
+                                                                 layout, elemSize, 1,
+                                                                 vc_delta3d::Predictor::Delta);
                 CHECK(static_cast<int>(packed[4]) == 2);
                 CHECK(vc_delta3d::channelCount(asSpan(packed)) == channels);
                 CHECK(vc_delta3d::quantization(asSpan(packed)) == 1);
@@ -396,19 +429,22 @@ TEST_CASE("Multi-channel containers roundtrip in both layouts")
             }
 }
 
-TEST_CASE("A container holds one single-field payload per channel")
+TEST_CASE("A legacy container holds one single-field payload per channel")
 {
     const std::array<int, 3> shape{6, 5, 7};
     const int channels = 4;
     const auto input = channelVolume(shape, channels, 1, false);
     const auto packed = vc_delta3d::compressChannels(asSpan(input), shape, channels,
-                                                     vc_delta3d::ChannelLayout::First, 1);
+                                                     vc_delta3d::ChannelLayout::First, 1, 1,
+                                                     vc_delta3d::Predictor::Delta);
     const std::size_t field = 6 * 5 * 7;
     std::size_t expected = 24 + 4 * channels;
     for (int c = 0; c < channels; ++c)
-        expected += vc_delta3d::compress({input.data() + c * field, field}, shape, 1).size();
+        expected += vc_delta3d::compress({input.data() + c * field, field}, shape, 1, 1,
+                                         vc_delta3d::Predictor::Delta).size();
     CHECK(packed.size() == expected);
-    const auto single = vc_delta3d::compress({input.data(), field}, shape, 1);
+    const auto single = vc_delta3d::compress({input.data(), field}, shape, 1, 1,
+                                            vc_delta3d::Predictor::Delta);
     CHECK(static_cast<int>(single[4]) == 1);
     CHECK(vc_delta3d::channelCount(asSpan(single)) == 1);
 }
@@ -427,13 +463,14 @@ TEST_CASE("Signed values roundtrip as their bytes")
     (void)shape;
 }
 
-TEST_CASE("Corrupt or mismatched containers fail to decode")
+TEST_CASE("Corrupt or mismatched legacy containers fail to decode")
 {
     const std::array<int, 3> shape{4, 5, 6};
     const int channels = 3;
     const auto input = channelVolume(shape, channels, 1, true);
     const auto packed = vc_delta3d::compressChannels(asSpan(input), shape, channels,
-                                                     vc_delta3d::ChannelLayout::Last, 1);
+                                                     vc_delta3d::ChannelLayout::Last, 1, 1,
+                                                     vc_delta3d::Predictor::Delta);
     CHECK_FALSE(vc_delta3d::decompress(asSpan(packed), input.size() - 1).has_value());
     auto truncated = packed;
     truncated.resize(packed.size() - 5);

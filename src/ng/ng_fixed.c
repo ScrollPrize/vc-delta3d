@@ -1,5 +1,8 @@
 /* Compile the SAME kernels with constant geometry, selected by CMake. No copied
  * predictor, entropy, scheduling or reconstruction implementation. */
+#ifndef NG_KERNEL_ID
+#error "Set NG_KERNEL_ID to the unique name of this kernel instantiation"
+#endif
 #if !defined(NG_FIXED_GEOMETRY) && !defined(NG_FIXED_X)
 #error "Set NG_FIXED_GEOMETRY or NG_FIXED_X/Y for this kernel instantiation"
 #endif

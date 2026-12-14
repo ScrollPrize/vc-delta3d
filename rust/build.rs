@@ -30,7 +30,7 @@ const SOURCES: &[&str] = &[
     "src/ng/header.c",
 ];
 
-/// src/ng/ng_fixed.c is compiled once per block size.
+/// Match the cube and square-XY/runtime-Z instantiations in cmake/modern.cmake.
 const FIXED_DIMS: &[u32] = &[32, 64, 128, 256];
 
 fn main() {
@@ -67,15 +67,15 @@ fn main() {
         build.file(root.join(src));
     }
     for dim in FIXED_DIMS {
-        let wrapper = out.join(format!("ng_fixed{dim}.c"));
-        fs::write(
-            &wrapper,
-            format!(
-                "#define NG_FIXED_GEOMETRY {dim}\n#define NG_BLOCK_DIM {dim}\n#include \"ng_fixed.c\"\n"
-            ),
-        )
-        .unwrap();
-        build.file(wrapper);
+        for (id, geometry) in [
+            (format!("ng_fixed{dim}"), format!("#define NG_FIXED_GEOMETRY {dim}\n#define NG_BLOCK_DIM {dim}\n")),
+            (format!("ng_rect{dim}_{dim}"), format!("#define NG_FIXED_X {dim}\n#define NG_FIXED_Y {dim}\n")),
+        ] {
+            let wrapper = out.join(format!("{id}.c"));
+            fs::write(&wrapper, format!("#define NG_KERNEL_ID {id}\n{geometry}#include \"ng_fixed.c\"\n"))
+                .unwrap();
+            build.file(wrapper);
+        }
     }
     for dir in ["include", "src"] {
         println!("cargo:rerun-if-changed={}", root.join(dir).display());
