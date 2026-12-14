@@ -10,6 +10,10 @@ with padded NCF1 leaves, not a surface-specific codec or preset.
 No public signature, option, struct layout or Zarr configuration changes.
 NGI2 extends the container; NCF1 and NGI1 are unchanged. Shapes remain
 **Z, Y, X** in the public APIs, and always describe logical data.
+Logical dimensions may be any positive sizes within the API's integer and
+buffer-size limits, including sizes below 32. They need not be powers of two,
+equal to one another, or multiples of 32. Only internal coded leaves have
+the alignment and geometry restrictions below.
 
 | Input / operation | Output |
 |---|---|
@@ -131,6 +135,9 @@ using the same 16 tiles and all seven presets. The control receives manually
 mixed-padded input; NGI2 receives the original odd-sized input. Each NGI2 leaf
 payload is byte-identical to its control. The index adds just 12–13 bytes per
 tile, or 0.00265 percentage points of useful input size.
+This compares a standalone NCF1 leaf with NGI2 plus that leaf, not NGI1 with
+NGI2. The two index versions have identical byte counts for these dimensions;
+the 12–13 bytes are the net container overhead, not a format-version increase.
 
 | Preset | Manual size % | NGI2 size % | Manual encode | NGI2 encode | Manual decode + crop | NGI2 decode |
 |---|---:|---:|---:|---:|---:|---:|

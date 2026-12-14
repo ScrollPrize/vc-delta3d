@@ -298,6 +298,10 @@ Fully aligned trees still use NGI1 and aligned scalar frames still use NCF1,
 without new overhead. A one-leaf NGI2 with dimensions <=128 and a 16 KiB–2 MiB
 leaf has a 17-byte index, replacing the standalone leaf's 4-byte magic: **13
 additional bytes** in total. Larger dimension varints can add bytes.
+This is container-versus-standalone-leaf overhead, not NGI2-versus-NGI1
+overhead: for the same tree and payload lengths with dimensions <=128, both
+index versions occupy the same number of bytes. NGI2 changes the spatial
+field units, not the number of fields.
 
 The C/C++/Python API signatures and struct layouts are unchanged. The decoder
 uses the caller's final buffer directly for contiguous, unpadded regions;
