@@ -1,7 +1,7 @@
 /* Included with vector operations defined: exact shared digit-pair arithmetic. */
 NG_PATTR static void NG_PNAME(const uint8_t *row, const vcn_lc_plist *pl, uint16_t bias, uint16_t *restrict pre,unsigned needed
 #ifdef NG_PFUSED
-,const uint8_t*e,size_t ri,const uint32_t*table,uint8_t*classes
+,const uint8_t*e,size_t ri,const ng_class_table*table,uint8_t*classes
 #endif
 ) {
   const int n1 = pl->nlev[0], n2 = pl->nlev[1], n3 = pl->npair;

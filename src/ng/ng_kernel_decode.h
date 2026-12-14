@@ -37,7 +37,49 @@ static void vcn_lc_syms_c(int n, const uint8_t *restrict cl, vcn_lc_dec *D, uint
 #define NG_EUNROLL 1
 #include "ng_entropy_vector.h"
 __attribute__((target("avx512f,avx512bw,avx512vl,popcnt"))) static void ng_syms_register(int n,const uint8_t*cl,vcn_lc_dec*D,uint8_t*sym){
-    ng_syms_register_impl(n,cl,D,sym,1);
+    /* Advance the 32 interleaved lanes in two groups of 16. The entropy
+     * table packs the symbol, frequency minus one and within-symbol rank. */
+    /* Each state consumes zero or one 16-bit word. Use the existing
+     * bounded reader unless a full load is safe for every group. */
+    if((size_t)(D->end-D->p) < 2u*(size_t)n){
+        ng_syms_register_impl(n,cl,D,sym,1);
+        return;
+    }
+    const int tb = D->tb;
+    const __m512i mask = _mm512_set1_epi32((int)((1u << tb)-1u));
+    const __m512i freq_mask = _mm512_set1_epi32(4095);
+    const __m512i lower = _mm512_set1_epi32(VCN_LC_RL);
+    const __m128i bits = _mm_cvtsi32_si128(tb);
+    const uint8_t *p = D->p;
+    __m512i state[2];
+    for (int h = 0; h < 2; ++h)
+        state[h] = _mm512_loadu_si512(D->S + 16*h);
+    for (int i = 0; i < n; i += 32) {
+        for (int h = 0; h < 2; ++h) {
+            const int offset = i + 16*h;
+            __m512i cls = _mm512_cvtepu8_epi32(_mm_loadu_si128((const __m128i *)(cl+offset)));
+            __m512i rem = _mm512_and_si512(state[h], mask);
+            __m512i ix = _mm512_add_epi32(_mm512_sll_epi32(cls,bits),rem);
+            __m512i entry = _mm512_i32gather_epi32(ix,D->T,4);
+            __m512i freq = _mm512_add_epi32(_mm512_set1_epi32(1),
+                _mm512_and_si512(_mm512_srli_epi32(entry,8),freq_mask));
+            __m512i next = _mm512_add_epi32(_mm512_srli_epi32(entry,20),
+                _mm512_mullo_epi32(freq,_mm512_srl_epi32(state[h],bits)));
+            _mm_storeu_si128((__m128i *)(sym+offset),_mm512_cvtepi32_epi8(entry));
+
+            /* Only lanes below the lower bound consume the next 16 bits.
+             * Expand from the packed stream in increasing state order. */
+            __mmask16 refill = _mm512_cmplt_epu32_mask(next,lower);
+            unsigned count = (unsigned)__builtin_popcount((unsigned)refill);
+            __m256i words = _mm256_loadu_si256((const __m256i *)p);
+            __m512i low = _mm512_maskz_expand_epi32(refill,_mm512_cvtepu16_epi32(words));
+            state[h] = _mm512_or_si512(_mm512_mask_slli_epi32(next,refill,next,16), low);
+            p += 2 * count;
+        }
+    }
+    for (int h = 0; h < 2; ++h)
+        _mm512_storeu_si512(D->S + 16*h,state[h]);
+    D->p = p;
 }
 #endif
 /* Constant-specialize only the table load. Original NG keeps its existing

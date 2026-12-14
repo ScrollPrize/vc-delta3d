@@ -44,8 +44,39 @@ static void kernels_agree(void) {
     free(src);free(decoded);
 }
 
+/* Cover the common fixed scan size and a runtime width. Constant, noisy
+ * and dithered patches mix low and high activities across SIMD lanes. */
+static void test_mixed_activity(unsigned d) {
+    size_t n=(size_t)d*d*d;
+    uint8_t *src=malloc(n), *decoded=malloc(n), *frame=NULL;
+    assert(src&&decoded);
+    uint32_t state=0x7c81a4u;
+    for (size_t i=0;i<n;i++) {
+        state=state*1664525u+1013904223u;
+        unsigned s=(unsigned)(i%d);
+        src[i]=s<d/4?0:s<d/2?(uint8_t)(state>>24):(uint8_t)(s+(state>>30));
+    }
+    vc_encode_options opt=vc_default_options();
+    opt.shape[0]=opt.shape[1]=opt.shape[2]=d;
+    size_t bytes=0;
+    assert(vc_compress(src,n,&opt,&frame,&bytes));
+    const int limits[]={0,256,128};
+    for (unsigned k=0;k<3;k++) {
+        assert(!ng_set_isa_limit(limits[k]));
+        memset(decoded,0x5A,n);
+        assert(vc_decompress(frame,bytes,decoded,n));
+        assert(!memcmp(src,decoded,n));
+    }
+    assert(!ng_set_isa_limit(0));
+    vc_free(frame);
+    free(decoded);
+    free(src);
+}
+
 int main(void) {
     kernels_agree();
+    test_mixed_activity(96);
+    test_mixed_activity(128);
     size_t n=32u*32*32;
     uint8_t *src=malloc(4*n),*decoded=malloc(4*n); assert(src&&decoded);
     /* Empty and nonempty block regions force nonuniform selectors as well as
