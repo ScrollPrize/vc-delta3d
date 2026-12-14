@@ -11,8 +11,8 @@ from vc_delta3d import Delta3D
 @pytest.mark.parametrize('dtype,shape,quant', [
     (np.uint16, (32,32,32), 1),
     (np.int16, (32,32,32), 1),
-    (np.uint8, (33,32,32), 1),
-    (np.uint8, (8,16,32), 1),
+    (np.uint16, (33,32,32), 1),
+    (np.uint16, (8,16,32), 1),
     (np.uint8, (32,32,32), 3),
     (np.uint16, (32,32,32), 3),
 ])

@@ -2,25 +2,28 @@
 
 All seven presets (`faster`, `fast`, `balanced`, `small`, `medium`, `slow`,
 `slower`) can encode a rectangular uint8 field directly. This removes the
-previous encoder restriction to cubic leaves. It does not introduce a new
-codec, a surface-specific preset, or a new framing format.
+previous encoder restriction to cubic leaves. Odd shapes use the NGI2 index
+with padded NCF1 leaves, not a surface-specific codec or preset.
 
 ## API and format
 
-No public signature, option, struct layout, Zarr configuration or frame version
-changes. Shapes remain **Z, Y, X** in the public APIs.
+No public signature, option, struct layout or Zarr configuration changes.
+NGI2 extends the container; NCF1 and NGI1 are unchanged. Shapes remain
+**Z, Y, X** in the public APIs, and always describe logical data.
 
 | Input / operation | Output |
 |---|---|
-| Scalar uint8, quantization 1, supported rectangular shape | One NCF1 frame |
-| Explicit indexed encoding or multi-channel input | NGI1 with rectangular NCF1 leaves |
+| Scalar uint8, quantization 1, supported aligned rectangular shape | One NCF1 frame |
+| Explicit indexed encoding or multi-channel input, aligned | NGI1 with rectangular NCF1 leaves |
 | Aligned shape exceeding a leaf limit | NGI1 with spatial subdivision |
-| Odd/non-32-aligned dimensions, 16-bit input, quantization > 1, or `delta` | Existing D3D1 path |
+| Odd/non-32-aligned dimensions or partition cuts | NGI2 with padded NCF1 leaves |
+| 16-bit input, quantization > 1, or `delta` | Existing D3D1 path |
 
-A leaf has positive dimensions divisible by 32, **X <= 1024** and
+A leaf's coding shape has positive dimensions divisible by 32, **X <= 1024** and
 **Y * Z <= 65536**. These are existing decoder limits, not a new restriction.
 Power-of-two dimensions are not required; e.g. ZYX `(32,64,96)` is supported.
-No automatic padding, logical-versus-padded shape metadata, or cropping is added.
+Odd logical extents round up to 32 for coding. NGI2 stores logical extents,
+NCF1 stores padded extents, and decode crops automatically. See FORMAT.md §2.6.
 
 For example, the existing C call is sufficient:
 
@@ -44,8 +47,9 @@ Embedding still omits the leaf's four-byte NCF1 magic, as before.
 NGI1 index or the same number of leaves. Use the normal decompressor for either
 format. If an index or a particular subdivision is required, request it through
 `vc_indexed_encode`, `compressIndexed` or Python's `compress_indexed`.
-Existing main decoders can read the new frames; rebuilding enables the new
-geometry acceleration. Cube encodings remain byte-identical in the tested corpus.
+Existing main decoders can read the aligned frames; NGI2 needs a new reader.
+Rebuilding enables the geometry acceleration. Cube encodings remain
+byte-identical in the tested corpus.
 
 ## Implementation
 
@@ -119,6 +123,41 @@ hybrid build, including the eight specialized kernels.
 A fresh 192-case, 31-repeat paired check measured 107.516 versus 107.501 MiB/s
 before/after cleanup (-0.014%); mean/median/min/max per-input paired speed
 ratios were 1.00058 / 1.00073 / 0.98979 / 1.01588. All decoded bytes matched.
+
+### Automatic odd-size padding and cropping
+
+A second measurement compares NGI2 with the pre-NGI2 hybrid (`3e635ba`)
+using the same 16 tiles and all seven presets. The control receives manually
+mixed-padded input; NGI2 receives the original odd-sized input. Each NGI2 leaf
+payload is byte-identical to its control. The index adds just 12–13 bytes per
+tile, or 0.00265 percentage points of useful input size.
+
+| Preset | Manual size % | NGI2 size % | Manual encode | NGI2 encode | Manual decode + crop | NGI2 decode |
+|---|---:|---:|---:|---:|---:|---:|
+| faster | 23.8182 | 23.8208 | 12.61 | 12.39 | 136.15 | 139.22 |
+| fast | 23.6780 | 23.6807 | 12.15 | 11.80 | 136.54 | 139.07 |
+| balanced | 23.4987 | 23.5013 | 10.24 | 10.51 | 127.03 | 129.73 |
+| small | 23.2790 | 23.2816 | 3.94 | 4.05 | 131.42 | 132.76 |
+| medium | 23.8169 | 23.8195 | 4.35 | 4.35 | 139.03 | 142.15 |
+| slow | 23.6119 | 23.6146 | 0.80 | 0.80 | 140.42 | 143.33 |
+| slower | 23.3320 | 23.3346 | 0.75 | 0.75 | 126.45 | 128.25 |
+
+Native C timing, GCC 11.4 Release, EPYC 7J13 / AVX2, pinned core: three
+interleaved encodes and 31 alternating decodes after warmup per case. Manual
+padding is outside the control timer; NGI2 padding is included. Both decode
+timers include cropping into a reused logical-size destination. Every decode
+is verified. Aggregate rates use summed case medians; per-case decode speed
+ratios (NGI2/control) have mean/median/min/max
+1.01872 / 1.01835 / 0.99614 / 1.04508. The host was shared; these results show
+no observed decode regression, not a claimed decoder-kernel speed improvement.
+
+The caller-buffer APIs retain their signatures and logical output sizes.
+Contiguous unpadded regions decode directly into the caller's buffer. Other
+regions share one padded workspace across leaves within the call, followed by
+one crop/scatter into the final destination. There is no intermediate
+logical-size leaf buffer. Encoding likewise reuses gathering/padding storage;
+aligned channels-first full-XY slabs read directly from the input. Workspace
+reuse across separate API calls is not exposed by the existing API.
 
 ## Build and checks
 

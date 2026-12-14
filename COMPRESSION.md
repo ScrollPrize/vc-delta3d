@@ -131,9 +131,10 @@ decoder.
 
 ### Larger, rectangular and multi-channel chunks
 
-Encoding works on cubic or rectangular fields with dimensions divisible by 32,
-X ≤ 1024 and Y×Z ≤ 65536. Larger chunks are split into valid leaves, and
-channels are coded one at a time; these leaves are stored in an NGI1
+Coding works on cubic or rectangular fields with dimensions divisible by 32,
+X ≤ 1024 and Y×Z ≤ 65536. Arbitrary logical shapes are padded internally to
+that grid and cropped on decode. Larger chunks are split into valid leaves, and
+channels are coded one at a time; these leaves are stored in an NGI1/NGI2
 container. Each leaf is compressed independently, with its
 own models and statistics, which is what makes byte-range reads of single
 leaves possible.
@@ -144,8 +145,8 @@ leaves; an explicit indexed partition can still bound that working set.
 
 ## The original Delta3D codec (D3D1: delta)
 
-Used for `predictor="delta"`, for uint16/int16 data, for quantization and for
-dimensions not divisible by 32.
+Used for `predictor="delta"`, for uint16/int16 data and for quantization.
+Previously written odd-size D3D1 chunks remain readable.
 
 1. **Quantization (optional, lossy):** with `quant > 1`, every value is
    rounded to the nearest multiple of `quant` before coding. The decoder

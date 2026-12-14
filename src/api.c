@@ -35,10 +35,14 @@ int vc_compress(const void *data,size_t size,const vc_encode_options *opt,uint8_
     uint32_t count=opt->channels?opt->channels:1;
     if(expected>SIZE_MAX/count || expected*count!=size) return 0;
     const uint8_t *src=data;
-    if(opt->preset==VC_DELTA || opt->element_size!=1 || opt->quantization!=1 || !aligned)
+    int legacy=opt->preset==VC_DELTA || opt->element_size!=1 || opt->quantization!=1;
+#ifndef VC_DELTA3D_MODERN
+    legacy|=!aligned; /* Preserve odd-shape fallback in Delta3D-only builds. */
+#endif
+    if(legacy)
         return vc_legacy_encode(src,size,opt->shape,opt->element_size,opt->quantization,opt->channels,opt->layout,out,out_size);
 #ifdef VC_DELTA3D_MODERN
-    if(opt->channels || !ng_geometry_valid(opt->shape[2],opt->shape[1],opt->shape[0]))
+    if(!aligned || opt->channels || !ng_geometry_valid(opt->shape[2],opt->shape[1],opt->shape[0]))
         return vc_indexed_encode(src,size,opt->shape,count,opt->layout,opt->preset,NULL,0,out,out_size);
     if(size>(SIZE_MAX-131072)/4) return 0;
     size_t cap=size*4+131072,bytes=0; uint8_t *result=malloc(cap); if(!result) return 0;

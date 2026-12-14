@@ -79,7 +79,66 @@ static void rectangular_channels(void) {
     }
 }
 
+static void odd_sizes(void) {
+    const uint32_t shapes[][3]={{1,1,1},{3,7,11},{31,32,33},{33,35,37},{1,1,1057}};
+    for(unsigned s=0;s<5;s++){
+        size_t n=(size_t)shapes[s][0]*shapes[s][1]*shapes[s][2];
+        uint8_t*src=malloc(n),*out=malloc(n+2),*frame=NULL;size_t bytes;
+        assert(src&&out);for(size_t i=0;i<n;i++)src[i]=(uint8_t)((i/7+i*13)%251);
+        vc_encode_options opt=vc_default_options();memcpy(opt.shape,shapes[s],sizeof(opt.shape));
+        assert(vc_compress(src,n,&opt,&frame,&bytes)&&!memcmp(frame,"NGI2",4));
+        vc_frame_info info;assert(vc_frame_inspect(frame,bytes,&info)&&info.decoded_bytes==n);
+        vc_chunk_index index;assert(vc_index_read(frame,bytes,bytes,&index));
+        assert(!memcmp(index.shape,shapes[s],sizeof(opt.shape)));
+        /* Caller-owned output is exact logical size, reused across ISA paths.
+         * Canary bytes catch cropped writes escaping the destination. */
+        for(unsigned k=0;k<3;k++){
+            out[0]=123;out[n+1]=234;memset(out+1,0xA5,n);
+            assert(!ng_set_isa_limit(k==0?0:k==1?256:128));
+            assert(vc_decompress(frame,bytes,out+1,n)&&!memcmp(out+1,src,n));
+            assert(out[0]==123&&out[n+1]==234);
+        }
+        assert(!ng_set_isa_limit(0));
+        assert(!vc_decompress(frame,bytes,out+1,n-1));
+        assert(!vc_decompress(frame,bytes,out+1,n+1));
+        assert(!vc_decompress(frame,bytes-1,out+1,n));
+        for(size_t j=0;j<index.leaf_count;j++){
+            const vc_indexed_leaf*l=index.leaves+j;
+            size_t count=(size_t)l->shape[0]*l->shape[1]*l->shape[2];
+            out[0]=123;out[count+1]=234;
+            assert(vc_indexed_leaf_decode(frame+l->offset,l->length,l,out+1,count));
+            assert(out[0]==123&&out[count+1]==234);
+        }
+        vc_index_free(&index);vc_free(frame);free(src);free(out);
+    }
+    /* Odd repeated regions in both channel layouts; one decode call reuses
+     * its padded scratch across all six leaves and writes the caller buffer. */
+    const uint32_t shape[]={15,17,19};const size_t field=15u*17*19,n=2*field;
+    const vc_partition_node plan[]={{8,2},{5,3},{4,0}};
+    uint8_t*src=malloc(n),*out=malloc(n+2);assert(src&&out);
+    for(size_t i=0;i<n;i++)src[i]=(uint8_t)((i/11+i*7)%251);
+    for(unsigned layout=0;layout<2;layout++){
+        uint8_t*frame=NULL;size_t bytes;
+        assert(vc_indexed_encode(src,n,shape,2,layout,VC_FAST,plan,3,&frame,&bytes));
+        assert(!memcmp(frame,"NGI2",4));out[0]=123;out[n+1]=234;
+        assert(vc_indexed_decode(frame,bytes,out+1,n)&&!memcmp(out+1,src,n));
+        assert(out[0]==123&&out[n+1]==234);
+        vc_chunk_index idx;assert(vc_index_read(frame,bytes,bytes,&idx)&&idx.leaf_count==6);
+        for(size_t j=0;j<idx.leaf_count;j++){
+            const vc_indexed_leaf*l=idx.leaves+j;size_t count=5u*17*19;
+            assert(vc_indexed_leaf_decode(frame+l->offset,l->length,l,out+1,count));
+            for(size_t k=0;k<count;k++){
+                size_t q=(size_t)l->origin[0]*17*19+k;
+                assert(out[1+k]==src[layout?q*2+l->channel:(size_t)l->channel*field+q]);
+            }
+        }
+        vc_index_free(&idx);vc_free(frame);
+    }
+    free(src);free(out);
+}
+
 int main(void) {
+    odd_sizes();
     rectangular_channels();
     kernels_agree(64,64,64);
     kernels_agree(128,128,32);

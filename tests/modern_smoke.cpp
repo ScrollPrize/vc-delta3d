@@ -51,14 +51,20 @@ int main() {
             ng_set_isa_limit(256);assert(decodeIndexedLeaf(payload,leaf,out));ng_set_isa_limit(0);
         }
     }
-    auto f=compress(a,{16,32,64},1);assert(f[4]==std::byte{1});
-    assert(f==compress(a,{16,32,64},1,1,Predictor::Delta));
+    auto f=compress(a,{16,32,64},1);assert(f[3]==std::byte{'2'});
     assert(decompress(f,a.size())==a);
     assert(compress(a,{32,32,32},1,3)==compress(a,{32,32,32},1,3,Predictor::Delta));
     assert(compress(both,{32,32,32},2)==compress(both,{32,32,32},2,1,Predictor::Delta));
-    for(auto layout:{ChannelLayout::First,ChannelLayout::Last})
-        assert(compressChannels(both,{16,32,64},2,layout,1)==
-               compressChannels(both,{16,32,64},2,layout,1,1,Predictor::Delta));
+    for(auto layout:{ChannelLayout::First,ChannelLayout::Last}){
+        auto odd=compressChannels(both,{16,32,64},2,layout,1);
+        assert(odd[3]==std::byte{'2'});
+        std::vector<std::byte> dst(both.size());
+        assert(decompressIndexedInto(odd,dst)&&dst==both);
+        auto index=readIndex(odd,odd.size());assert(index.leaves.size()==2);
+        const auto&leaf=index.leaves[0];
+        std::vector<std::byte> one(a.size());
+        assert(decodeIndexedLeaf(std::span(odd).subspan(leaf.offset,leaf.length),leaf,one));
+    }
     auto q=compress(a,{32,32,32},1,3);quantize(a,1,3);
     assert(decompress(q,a.size())==a&&quantization(q)==3);
     std::cout<<"PASS default, all presets, legacy fallback, indexed channels, quantization, AVX2\n";

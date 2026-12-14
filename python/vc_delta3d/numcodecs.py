@@ -23,10 +23,10 @@ class Delta3D(numcodecs.abc.Codec):
     example one from a newer version) never prevents opening an array; it
     raises on encode.
 
-    For 16-bit data, quantization, or spatial
-    dimensions not divisible by 32, they automatically use legacy Delta3D
+    For 16-bit data or quantization, presets automatically use legacy Delta3D
     encoding and its complete D3D1 framing (including multi-channel containers).
-    Supported inputs use the preset's native framing. Decoding detects either.
+    Odd-sized lossless 8-bit inputs use NGI2 with padded NCF1 leaves and
+    automatic cropping. Decoding detects the framing, including older data.
 
     """
 

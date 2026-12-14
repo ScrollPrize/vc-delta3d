@@ -4,8 +4,9 @@
 
 namespace vc_delta3d {
 // Preorder partition. A split's first subtree immediately follows it,
-// then its second subtree. Spatial cuts are relative voxel extents (32-grid);
-// channel cuts are relative channel counts. No padding or overlapping leaves.
+// then its second subtree. Spatial cuts are relative logical voxel extents;
+// channel cuts are relative channel counts. Logical leaves never overlap;
+// coding pads each leaf to multiples of 32 and decoding discards the padding.
 // Repeats have one child template and cut stores the repetition count.
 enum class SplitAxis : unsigned char { Z=0, Y=1, X=2, Channel=3, Leaf=4,
     RepeatZ=5, RepeatY=6, RepeatX=7, RepeatChannel=8 };
@@ -32,14 +33,14 @@ struct ChunkIndex {
     std::vector<IndexedLeaf> leaves;
 };
 
-// NGI1 index. Read >=8 bytes; nullopt means invalid/incomplete.
+// NGI1/NGI2 index. Read >=8 bytes; nullopt means invalid/incomplete.
 // Read the rest of this many header bytes, then inspect without any payload.
 std::optional<std::uint32_t> indexedHeaderSize(std::span<const std::byte> prefix);
 // Validates tree coverage, geometry, codecs, offsets and exact object length.
 // Throws invalid_argument on malformed input. Does NOT fetch/decode payloads.
 ChunkIndex readIndex(std::span<const std::byte> header,std::uint64_t objectBytes);
-// Input is uint8 only. Spatial extents/cuts are positive multiples of32.
-// Rectangular leaves use the selected preset, with X<=1024 and Y*Z<=65536.
+// Input is uint8 only. Spatial extents/cuts are positive voxel counts.
+// Rectangular leaves use the selected preset; padded X<=1024 and Y*Z<=65536.
 std::vector<std::byte> compressIndexed(std::span<const std::byte> input,
     std::array<int,3> shapeZYX,int channels,ChannelLayout layout,
     const IndexedOptions& options={});

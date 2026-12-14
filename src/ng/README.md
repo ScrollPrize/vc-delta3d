@@ -57,12 +57,13 @@ for validation tools.
 - `ng_fixed.c`: compile-time geometry specializations (32/64/128/256).
 - `ng_bank_reconstruct.h` and vector headers: integrated wavefront decoder.
 
-Rectangular input volumes are partitioned into cubic leaves; each leaf uses
-the selected preset. There is no alternate rectangular encoder policy. The
-reader and low-level frame machinery still support rectangular leaves and
-all documented block sizes.
+Rectangular input volumes use the selected preset directly within the leaf
+geometry limits. Larger volumes are partitioned; odd dimensions use NGI2 with
+internal padding and automatic cropping. There is no separate rectangular
+encoder policy. See [RECTANGULAR.md](../../RECTANGULAR.md) for the hybrid
+geometry dispatch and [FORMAT.md](../../FORMAT.md) for index/leaf geometry.
 
-Public framing/dispatch lives in `../api.c`; NGI1
+Public framing/dispatch lives in `../api.c`; NGI1/NGI2
 indexing is split between `../indexed_encode.c` and `../indexed_decode.c`, with
 shared tree geometry and expansion in `../indexed_internal.h`.
 Legacy Delta3D uses shared `../delta_filter.c`, `../rans.c`, `../legacy.c`.
