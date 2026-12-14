@@ -601,7 +601,7 @@ static int ng_bank_reconstruct_core(void* const* states,unsigned mode,const int3
         feature_model=m;common_feature[0]=weights[2*m];common_feature[1]=weights[2*m+1];
     }
     vcn_lc_sched sc={0};ng_bank_wave_column cols[4]={0};uint8_t values[4*32];
-    vcn_lc_par* ep=NULL;vcn_lc_dec decoder={0};uint32_t* tables=NULL;uint32_t* class_table=NULL;
+    vcn_lc_par* ep=NULL;vcn_lc_dec decoder={0};uint32_t* tables=NULL;ng_class_table* class_table=NULL;
     uint8_t (*entropy_classes)[VCN_LC_D]=NULL,(*entropy_symbols)[VCN_LC_D]=NULL;
     uint16_t entropy_dummy[VCN_LC_D];memset(entropy_dummy,0,sizeof(entropy_dummy));
     uint16_t* activity=malloc((size_t)VCN_LC_D*32*sizeof(*activity));int rc=-1;
@@ -660,8 +660,8 @@ static int ng_bank_reconstruct_core(void* const* states,unsigned mode,const int3
 
 #if VCN_HAVE_AVX2
         if(common&&!delta_only&&vcn_use_avx2()){
-            class_table=malloc(VCN_LC_AMAX*sizeof(*class_table));if(!class_table)goto done;
-            for(int a=0;a<VCN_LC_AMAX;a++)class_table[a]=(uint16_t)h->p->cb[h->p->lut[a]]|((uint32_t)ep->lut[a]<<16);
+            class_table=malloc(sizeof(*class_table));if(!class_table)goto done;
+            ng_build_class_table(class_table,h->p,ep);
         }
 #endif
         if(multi&&!delta_only&&!ng_multi_plan_create(&plan,choices,count,model,weights,ep))goto done;
@@ -801,7 +801,7 @@ static int ng_bank_reconstruct_core(void* const* states,unsigned mode,const int3
                 vcn_lc_tr_y(nl,(const uint8_t(*)[VCN_LC_D])entropy_symbols,packed_raw);
 #endif
             }
-            int homogeneous=compact&&common;
+            int homogeneous=compact&&common&&!packed_metadata;
             if(homogeneous)for(int j=0;j<nl&&homogeneous;j++)
                 for(int bx=0;bx<(VCN_LC_D>>edge_shift);bx++)if(selected[j][bx]!=13){homogeneous=0;break;}
             int fused_base=packed_metadata;
@@ -817,9 +817,11 @@ static int ng_bank_reconstruct_core(void* const* states,unsigned mode,const int3
             }
 
 #endif
-            for(int j=0;j<nl;j++){
+            /* The fused recurrence takes raw symbols from packed_raw and
+             * prediction columns directly from shared_pre. */
+            if(!fused_base)for(int j=0;j<nl;j++){
                 int z=zs[j],y=ys[j];size_t o=offset[j];
-                if(homogeneous||fused_base){
+                if(homogeneous){
                     memcpy(fields[0][j],shared_pre+j*VCN_LC_D,VCN_LC_D*sizeof(uint16_t));
                     for(int x=0;x<VCN_LC_D;x++)fields[2][j][x]=(uint16_t)entropy_symbols[j][x]<<8;
                     continue;
@@ -899,7 +901,9 @@ static int ng_bank_reconstruct_core(void* const* states,unsigned mode,const int3
                 if((homogeneous||wave_simple)&&f!=0&&f!=2)continue;
 #if VCN_HAVE_AVX2
                 if(compact&&vcn_use_avx2()){
-                    vcn_lc_tr_a_stride(nl,(const uint16_t(*)[VCN_LC_D])fields[f],
+                    const uint16_t (*plane)[VCN_LC_D]=fused_base?
+                        (const uint16_t(*)[VCN_LC_D])shared_pre:(const uint16_t(*)[VCN_LC_D])fields[f];
+                    vcn_lc_tr_a_stride(nl,plane,
                         (uint16_t*)((uint8_t*)compactcols+compact_offsets[f]),sizeof(*compactcols)/sizeof(uint16_t));
                     continue;
                 }
