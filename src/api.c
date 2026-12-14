@@ -38,11 +38,12 @@ int vc_compress(const void *data,size_t size,const vc_encode_options *opt,uint8_
     if(opt->preset==VC_DELTA || opt->element_size!=1 || opt->quantization!=1 || !aligned)
         return vc_legacy_encode(src,size,opt->shape,opt->element_size,opt->quantization,opt->channels,opt->layout,out,out_size);
 #ifdef VC_DELTA3D_MODERN
-    if(opt->channels || opt->shape[0]!=opt->shape[1] || opt->shape[1]!=opt->shape[2] || opt->shape[2]>256)
+    if(opt->channels || !ng_geometry_valid(opt->shape[2],opt->shape[1],opt->shape[0]))
         return vc_indexed_encode(src,size,opt->shape,count,opt->layout,opt->preset,NULL,0,out,out_size);
     if(size>(SIZE_MAX-131072)/4) return 0;
     size_t cap=size*4+131072,bytes=0; uint8_t *result=malloc(cap); if(!result) return 0;
-    if(vc_ng_preset_encode(src,opt->shape[2],opt->preset,result,cap,&bytes) || bytes>cap) { free(result); return 0; }
+    ng_geometry g={(int)opt->shape[2],(int)opt->shape[1],(int)opt->shape[0]};
+    if(vc_ng_preset_encode(src,g,opt->preset,result,cap,&bytes) || bytes>cap) { free(result); return 0; }
     *out=result; *out_size=bytes; return 1;
 #else
     return 0;

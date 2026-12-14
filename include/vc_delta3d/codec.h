@@ -29,7 +29,11 @@ typedef struct {
     int delta_mask; /* -1 when not explicitly recorded */
     unsigned legacy_scalar;
 } vc_frame_info;
-/* Default: fast, uint8, lossless, scalar. Caller supplies shape. */
+/* Default: fast, uint8, lossless, scalar. Caller supplies Z,Y,X shape.
+ * Presets encode a 32-aligned scalar rectangle as one NCF1 frame when
+ * X <= 1024 and Y*Z <= 65536. Larger shapes and channels use NGI1 leaves.
+ * uint16, quantization > 1 and unaligned shapes retain legacy D3D1 fallback.
+ * No padding is performed. */
 vc_encode_options vc_default_options(void);
 /* All functions return 1 on success, 0 on invalid input/allocation failure.
  * Output buffers are caller-owned except vc_compress, whose result must be

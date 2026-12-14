@@ -5,7 +5,13 @@ NG_PATTR static void NG_PNAME(const uint8_t *row, const vcn_lc_plist *pl, uint16
 #endif
 ) {
   const int n1 = pl->nlev[0], n2 = pl->nlev[1], n3 = pl->npair;
-  for (int x = 0; x < VCN_LC_D; x += NG_PWIDTH) {
+  for (int x = 0; x <
+#ifdef NG_PSPAN
+       NG_PSPAN
+#else
+       VCN_LC_D
+#endif
+       ; x += NG_PWIDTH) {
     if(!(needed & ((NG_PWIDTH==64?3u:1u)<<(x>>5)))) {memset(pre+x,0,NG_PWIDTH*sizeof(*pre));continue;}
     const uint8_t *r = row + x;
     NG_PV lo0 = NG_PSET((short)bias), hi0 = lo0, lo1 = NG_PZERO(), hi1 = lo1, lo2 = lo1, hi2 = lo1;

@@ -68,14 +68,16 @@ def test_rectangular_geometry(shape):
     a=np.zeros(shape,np.uint8);a[...,::7]=123
     f=encode(a)
     hn=indexed_header_size(f);index=read_index(f[:hn],len(f))
-    assert len(index.leaves)>1
-    assert all(len(set(l.shape))==1 for l in index.leaves)
+    assert len(index.leaves)==1
+    assert index.leaves[0].shape==list(shape)
+    leaf=index.leaves[0]
+    assert decode_indexed_leaf(f[leaf.offset:leaf.offset+leaf.length],leaf)==a.tobytes()
     np.testing.assert_array_equal(np.frombuffer(Delta3D().decode(f),np.uint8).reshape(shape),a)
 
-def test_auto_spatial_subdivision():
+def test_scalar_rectangle_is_one_frame():
     a=np.arange(32*64*96,dtype=np.uint8).reshape(32,64,96)
-    f=Delta3D().encode(a);index=read_index(f,len(f))
-    assert len(index.leaves)==6
+    f=Delta3D().encode(a)
+    assert f[:4]==b'NCF1'
     np.testing.assert_array_equal(np.frombuffer(Delta3D().decode(f),np.uint8).reshape(a.shape),a)
 
 @pytest.mark.parametrize('preset',['faster','fast','balanced','small','medium','slow','slower'])
@@ -86,8 +88,20 @@ def test_rectangular_chunk_uses_requested_preset(preset):
         z,y,x=l.origin;dz,dy,dx=l.shape
         leaf=np.ascontiguousarray(a[z:z+dz,y:y+dy,x:x+dx])
         assert f[l.offset:l.offset+l.length]==compress_array(leaf,1,preset)[4:]
-    with pytest.raises(ValueError):encode(a,predictor=preset,partition=[(4,0)])
+    assert encode(a,predictor=preset,partition=[(4,0)])==f
     with pytest.raises((ValueError,TypeError)):encode(a,partition=[(4,0,1)])
+
+@pytest.mark.parametrize('last',[False,True])
+def test_rectangular_channel_repeat(last):
+    a=np.random.default_rng(786).integers(0,256,(2,32,64,96),dtype=np.uint8)
+    raw=np.ascontiguousarray(np.moveaxis(a,0,-1)) if last else a
+    f=compress_indexed(raw.tobytes(),32,64,96,2,last,'fast')
+    index=read_index(f,len(f))
+    assert len(index.leaves)==2
+    for leaf in index.leaves:
+        assert leaf.shape==[32,64,96]
+        assert decode_indexed_leaf(f[leaf.offset:leaf.offset+leaf.length],leaf)==a[leaf.channel].tobytes()
+    np.testing.assert_array_equal(np.frombuffer(Delta3D().decode(f),np.uint8),raw.ravel())
 
 @pytest.mark.parametrize('shape',[(32,32,1056),(288,256,32)])
 def test_leaf_limits_are_not_logical_chunk_limits(shape):

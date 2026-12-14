@@ -15,10 +15,10 @@ Encoding reshapes the bytes to the chunk shape from the chunk spec; decoding
 needs nothing but the frame, which records its own shape. 16-bit payloads hold
 little-endian elements, so ``bytes`` must use ``endian: "little"``.
 
-Inner chunks that are cubic, divisible by 32 and at most 256 on a side are coded
-as single NCF1 frames, which the shard index lets readers fetch one at a time.
-Other shapes still work: larger or rectangular uint8 chunks become NGI1
-containers, and shapes not divisible by 32 fall back to D3D1.
+Inner chunks divisible by 32, with X <= 1024 and Y*Z <= 65536, are coded as
+single NCF1 frames (cubic or rectangular), which the shard index lets readers
+fetch one at a time. Larger uint8 chunks become NGI1 containers, and shapes
+not divisible by 32 fall back to D3D1.
 """
 
 from __future__ import annotations

@@ -35,7 +35,8 @@ the presets do.
 ## Formats and compatibility
 
 - Lossless uint8 chunks with dimensions divisible by 32 use the preset encoder.
-  A single cubic chunk is one **NCF1** frame.
+  A single cubic or rectangular chunk is one **NCF1** frame when X <= 1024
+  and Y*Z <= 65536. Larger shapes are partitioned into valid leaves.
 - Multiple channels and spatial partitions use the **NGI1** index around NCF1
   leaves, so single channels or regions can be read by byte range.
 - `predictor="delta"`, uint16/int16 data, quantization, or dimensions not
@@ -134,11 +135,22 @@ point, so reading needs no import. The configuration (`predictor`, `quant`,
 `channel_axis`) only affects encoding. 16-bit payloads hold little-endian
 elements, so keep `endian="little"`.
 
-Pick inner chunks that are cubic, divisible by 32 and at most 256 on a side
-(e.g. 64³ or 128³). Each inner chunk is then one NCF1 frame, and the shard index
-lets a reader fetch just the inner chunks it needs. Larger inner chunks are
-coded as NGI1, which zarr reads only as a whole. Chunk shapes not divisible by 32
-fall back to D3D1, and creating such an array warns.
+Pick inner chunks with dimensions divisible by 32 (e.g. 64³, 128³ or
+32×128×128 in ZYX order). Shapes with X <= 1024 and Y*Z <= 65536 are one
+NCF1 frame, and the shard index lets a reader fetch just the inner chunks it
+needs. Larger inner chunks are partitioned as NGI1, which zarr reads only as
+a whole. Chunk shapes not divisible by 32 fall back to D3D1, and creating
+such an array warns.
+
+All presets support these rectangles using the same fitting and coding
+policies as cubes. The original 32³/64³/128³/256³ kernels remain specialized.
+Square-XY slabs with X=Y in {32,64,128,256} use shared kernels specialized for
+row and slice strides, with variable Z. Other valid shapes use fixed-size SIMD
+work tiles with runtime geometry. These tiles share prediction/history state;
+they are not separate compressed leaves. No new wire format is introduced.
+Existing readers remain compatible, although rectangular decode performance
+benefits from rebuilding with this implementation. See
+[rectangular geometry](RECTANGULAR.md) for API examples and measurements.
 
 ## Build and test
 

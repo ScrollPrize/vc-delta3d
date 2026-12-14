@@ -96,7 +96,7 @@ static int rank_plan(const void *aa,const void *bb)
     return a->count<b->count?-1:a->count>b->count;
 }
 
-static int screen(search *s,const uint8_t *src,unsigned d,const vc_ng_occupancy *zeros,
+static int screen(search *s,const uint8_t *src,ng_geometry g,const vc_ng_occupancy *zeros,
                   const int *config,plan plans[3])
 {
     ng_geometry old=ng_current_geometry;
@@ -107,11 +107,11 @@ static int screen(search *s,const uint8_t *src,unsigned d,const vc_ng_occupancy 
     plan *beam=calloc(200,sizeof(*beam)),*next=calloc(200,sizeof(*next));
     s->block=malloc(SAMPLE_N*sizeof(*s->block));
     if(!proxy||!activity||!beam||!next||!s->block)goto done;
-    if(vc_ng_screen_proxy(src,d,zeros->count?zeros->empty:NULL,proxy))goto done;
+    if(vc_ng_screen_proxy(src,g,zeros->count?zeros->empty:NULL,proxy))goto done;
     ng_current_geometry=(ng_geometry){32,32,32};
-    if(zeros->count&&!vc_ng_scan(&occupancy,proxy,32))goto done;
+    if(zeros->count&&!vc_ng_scan(&occupancy,proxy,ng_cube(32)))goto done;
     for(unsigned m=0;m<12;++m){fixed[m]=malloc(SAMPLE_N);if(!fixed[m])goto done;s->predictor[m]=m;}
-    vc_ng_fixed_candidates(proxy,fixed,32,4095);
+    vc_ng_fixed_candidates(proxy,fixed,ng_cube(32),4095);
     for(unsigned m=0;m<12;++m){
         if(ng_activity_symbol_values(fixed[m],activity)||
             !vc_ng_distribution_fit(&temporary,fixed[m],activity,SAMPLE_N,occupancy.mask,0))goto done;
@@ -120,7 +120,7 @@ static int screen(search *s,const uint8_t *src,unsigned d,const vc_ng_occupancy 
     vc_ng_top_two(rank,top);
     for(unsigned m=0;m<12;++m)if(m!=top[0]&&m!=top[1])top[top_count++]=m;
     top[top_count++]=0;
-    int cfg[6];memcpy(cfg,config,sizeof(cfg));if(d>32)cfg[5]=4;
+    int cfg[6];memcpy(cfg,config,sizeof(cfg));if(ng_voxels(g)>32768)cfg[5]=4;
     session=ng_fit_session_create();if(!session)goto done;
     for(unsigned k=0;k<MODELS;++k){
         s->predictor[12+k]=top[k];
@@ -128,7 +128,7 @@ static int screen(search *s,const uint8_t *src,unsigned d,const vc_ng_occupancy 
             k==12||occupancy.count?NULL:session,NULL,NULL))goto done;
     }
     ng_fit_session_destroy(session);session=NULL;
-    s->scale=(unsigned)((size_t)d*d*d/SAMPLE_N);
+    s->scale=(unsigned)(ng_voxels(g)/SAMPLE_N);
     if(occupancy.count){s->mask=malloc(SAMPLE_N);if(!s->mask)goto done;}
     /* Preserve the original octant sample order, including selector IDs. */
     for(unsigned id=0;id<CANDIDATES;++id){
@@ -212,12 +212,12 @@ static int select_full(full_state *s)
     return 1;
 }
 
-static int encode_plan(const uint8_t *src,unsigned d,const vc_ng_occupancy *zero,
+static int encode_plan(const uint8_t *src,ng_geometry g,const vc_ng_occupancy *zero,
     search *search,const unsigned *order,unsigned order_count,const plan *p,uint8_t **out,size_t *size)
 {
     full_state *s=calloc(1,sizeof(*s));int ok=0;
     if(!s)return 0;
-    s->n=(size_t)d*d*d;s->blocks=s->n/64;s->src=src;s->zero=zero;s->count=p->count;
+    s->n=ng_voxels(g);s->blocks=s->n/64;s->src=src;s->zero=zero;s->count=p->count;
     unsigned map[MODELS],used[MODELS]={0};
     for(unsigned k=0;k<p->count;++k)if(p->menu[k]>=12)used[p->menu[k]-12]=1;
     for(unsigned k=0;k<order_count;++k)if(used[order[k]]){
@@ -232,7 +232,7 @@ static int encode_plan(const uint8_t *src,unsigned d,const vc_ng_occupancy *zero
               memcpy(s->candidate[s->ids[k]],search->fit[id-12].symbols,s->n);}
     }
     for(unsigned m=0;m<12;++m)if(mask&(1u<<m)){s->candidate[m]=malloc(s->n);if(!s->candidate[m])goto done;}
-    vc_ng_fixed_candidates(src,s->candidate,d,mask);
+    vc_ng_fixed_candidates(src,s->candidate,g,mask);
     s->symbols=malloc(s->n);s->activity=malloc(s->n*sizeof(*s->activity));s->block=malloc(s->n*sizeof(*s->block));
     s->local=malloc(s->blocks);s->canonical=malloc(s->blocks);
     for(unsigned k=0;k<3;++k){s->classes[k]=malloc(s->n);if(!s->classes[k])goto done;}
@@ -240,8 +240,8 @@ static int encode_plan(const uint8_t *src,unsigned d,const vc_ng_occupancy *zero
     unsigned seed=0;while(p->menu[seed]!=p->seed)++seed;
     memset(s->canonical,s->ids[seed],s->blocks);
     for(size_t b=0;b<s->blocks;++b)s->local[b]=p->choices[b%SAMPLE_BLOCKS];
-    for(unsigned z=0;z<d;++z)for(unsigned y=0;y<d;++y)for(unsigned x=0;x<d;++x)
-        s->block[((size_t)z*d+y)*d+x]=((z/4)*(d/4)+y/4)*(d/4)+x/4;
+    for(unsigned z=0;z<g.z;++z)for(unsigned y=0;y<g.y;++y)for(unsigned x=0;x<g.x;++x)
+        s->block[((size_t)z*g.y+y)*g.x+x]=((z/4)*(g.y/4)+y/4)*(g.x/4)+x/4;
     if(!s->model_count||(s->model_count==1&&p->seed>=12)){
         memcpy(s->symbols,s->candidate[s->ids[seed]],s->n);
         if(ng_activity_symbol_values(s->symbols,s->activity))goto done;
@@ -278,7 +278,7 @@ static int encode_plan(const uint8_t *src,unsigned d,const vc_ng_occupancy *zero
         }
         s->canonical[b]=(uint8_t)ids[id];
     }
-    if(!vc_ng_frame_encode_zeros(d,models,nm,menu,nc,s->canonical,s->symbols,t,s->classes[0],
+    if(!vc_ng_frame_encode_zeros(g,models,nm,menu,nc,s->canonical,s->symbols,t,s->classes[0],
         zero->count?zero->empty:NULL,out,size))goto done;
     ok=1;
 done:
@@ -287,36 +287,36 @@ done:
     free(s->symbols);free(s->activity);free(s->block);free(s->local);free(s->canonical);free(s);return ok;
 }
 
-int vc_ng_slow_encode(const uint8_t *src,unsigned d,unsigned preset,uint8_t *out,size_t cap,size_t *written)
+int vc_ng_slow_encode(const uint8_t *src,ng_geometry g,unsigned preset,uint8_t *out,size_t cap,size_t *written)
 {
-    if(!src||!out||!written||preset>1||!ng_geometry_valid(d,d,d))return -1;
+    if(!src||!out||!written||preset>1||!ng_geometry_valid(g.x,g.y,g.z))return -1;
     ng_geometry old=ng_current_geometry;unsigned old_edge=ng_choice_edge;
     ng_choice_edge=4;
-    ng_current_geometry=(ng_geometry){(int)d,(int)d,(int)d};
+    ng_current_geometry=g;
     search *s=calloc(1,sizeof(*s));vc_ng_occupancy zeros={0};plan plans[3];
     uint8_t *frame=NULL,*best=NULL;size_t size=0,best_size=0;int rc=-1;
     int cfg[6]={3,3,preset?3:1,16,preset?160:40,1};
-    if(!s||!vc_ng_scan(&zeros,src,d))goto done;
+    if(!s||!vc_ng_scan(&zeros,src,g))goto done;
     if(zeros.count==zeros.blocks){
-        if(!vc_ng_frame_all_zero(d,&best,&best_size))goto done;goto finish;
+        if(!vc_ng_frame_all_zero(g,&best,&best_size))goto done;goto finish;
     }
-    if(!screen(s,src,d,&zeros,cfg,plans))goto done;
+    if(!screen(s,src,g,&zeros,cfg,plans))goto done;
     unsigned order[MODELS],count=0,seen[MODELS]={0};
     for(unsigned p=0;p<3;++p)for(unsigned j=0;j<plans[p].count;++j)if(plans[p].menu[j]>=12){
         unsigned k=plans[p].menu[j]-12;if(!seen[k]){order[count++]=k;seen[k]=1;}
     }
-    if(d>32){
+    if(ng_voxels(g)>32768){
         for(unsigned j=0;j<count;++j){
             unsigned k=order[j],pred=s->predictor[12+k];uint8_t *fixed[12]={0};
-            if(k!=12){fixed[pred]=malloc((size_t)d*d*d);if(!fixed[pred])goto done;
-                vc_ng_fixed_candidates(src,fixed,d,1u<<pred);}
+            if(k!=12){fixed[pred]=malloc(ng_voxels(g));if(!fixed[pred])goto done;
+                vc_ng_fixed_candidates(src,fixed,g,1u<<pred);}
             vc_ng_fit_free(&s->fit[k]);
             int ok=vc_ng_fit_input(&s->fit[k],src,cfg,k==12?NULL:fixed[pred],zeros.mask,NULL,NULL,NULL);
             free(fixed[pred]);if(!ok)goto done;
         }
     }
     for(unsigned p=0;p<3;++p){
-        if(!encode_plan(src,d,&zeros,s,order,count,&plans[p],&frame,&size))goto done;
+        if(!encode_plan(src,g,&zeros,s,order,count,&plans[p],&frame,&size))goto done;
         if(!best||size<best_size){free(best);best=frame;best_size=size;frame=NULL;}
         free(frame);frame=NULL;
     }

@@ -20,6 +20,24 @@ int main() {
         std::cout<<int(p)<<" "<<f.size()<<" bytes OK\n";
     }
     assert(compress(a,{32,32,32},1)[0]==std::byte{'N'});
+    // Public adapters preserve the full ZYX shape without new API options.
+    std::vector<std::byte> rectangle(32*64*96);
+    for(size_t i=0;i<rectangle.size();i++)rectangle[i]=std::byte((i/17+i/97)%251);
+    const std::array<int,3> shape={32,64,96};
+    for(auto p:{Predictor::Faster,Predictor::Fast,Predictor::Balanced,
+                Predictor::Small,Predictor::Medium,Predictor::Slow,Predictor::Slower}){
+        auto encoded=compress(rectangle,shape,1,1,p);
+        assert(encoded.size()>4&&encoded[0]==std::byte{'N'}&&encoded[1]==std::byte{'C'});
+        assert(decompress(encoded,rectangle.size())==rectangle);
+        IndexedOptions options;options.preset=p;options.partition={{SplitAxis::Leaf,0}};
+        auto indexed=compressIndexed(rectangle,shape,1,ChannelLayout::First,options);
+        auto index=readIndex(indexed,indexed.size());
+        assert(index.leaves.size()==1);
+        std::vector<std::byte> out(rectangle.size());
+        const auto&leaf=index.leaves[0];
+        assert(decodeIndexedLeaf(std::span(indexed).subspan(leaf.offset,leaf.length),leaf,out));
+        assert(out==rectangle);
+    }
     std::vector<std::byte> both=a;both.insert(both.end(),a.begin(),a.end());
     for(auto layout:{ChannelLayout::First,ChannelLayout::Last}){
         auto f=compressChannels(both,{32,32,32},2,layout,1);

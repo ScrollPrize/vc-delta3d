@@ -6,8 +6,8 @@
 #if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
 #include <immintrin.h>
 __attribute__((target("avx2"),always_inline))
-static inline unsigned ng_fixed_row_avx2(const uint8_t* src,uint8_t*const* out,size_t row,unsigned d,unsigned Outputs){
-    const size_t plane=(size_t)d*d;unsigned x=1;
+static inline unsigned ng_fixed_row_avx2(const uint8_t* src,uint8_t*const* out,size_t row,unsigned d,size_t plane,unsigned Outputs){
+    unsigned x=1;
     const __m256i zero=_mm256_setzero_si256(),mask=_mm256_set1_epi16(255);
     for(;x<d;x+=16){
         // A short final group can overlap the previous store: source samples
@@ -35,72 +35,72 @@ static inline unsigned ng_fixed_row_avx2(const uint8_t* src,uint8_t*const* out,s
     return x;
 }
 __attribute__((target("avx2")))
-static unsigned fixed_row_0(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
-    return ng_fixed_row_avx2(s,out,row,d,1);
+static unsigned fixed_row_0(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d,size_t plane){
+    return ng_fixed_row_avx2(s,out,row,d,plane,1);
 }
 __attribute__((target("avx2")))
-static unsigned fixed_row_1(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
-    return ng_fixed_row_avx2(s,out,row,d,2);
+static unsigned fixed_row_1(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d,size_t plane){
+    return ng_fixed_row_avx2(s,out,row,d,plane,2);
 }
 __attribute__((target("avx2")))
-static unsigned fixed_row_2(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
-    return ng_fixed_row_avx2(s,out,row,d,4);
+static unsigned fixed_row_2(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d,size_t plane){
+    return ng_fixed_row_avx2(s,out,row,d,plane,4);
 }
 __attribute__((target("avx2")))
-static unsigned fixed_row_3(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
-    return ng_fixed_row_avx2(s,out,row,d,8);
+static unsigned fixed_row_3(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d,size_t plane){
+    return ng_fixed_row_avx2(s,out,row,d,plane,8);
 }
 __attribute__((target("avx2")))
-static unsigned fixed_row_4(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
-    return ng_fixed_row_avx2(s,out,row,d,16);
+static unsigned fixed_row_4(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d,size_t plane){
+    return ng_fixed_row_avx2(s,out,row,d,plane,16);
 }
 __attribute__((target("avx2")))
-static unsigned fixed_row_5(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
-    return ng_fixed_row_avx2(s,out,row,d,32);
+static unsigned fixed_row_5(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d,size_t plane){
+    return ng_fixed_row_avx2(s,out,row,d,plane,32);
 }
 __attribute__((target("avx2")))
-static unsigned fixed_row_6(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
-    return ng_fixed_row_avx2(s,out,row,d,64);
+static unsigned fixed_row_6(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d,size_t plane){
+    return ng_fixed_row_avx2(s,out,row,d,plane,64);
 }
 __attribute__((target("avx2")))
-static unsigned fixed_row_7(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
-    return ng_fixed_row_avx2(s,out,row,d,128);
+static unsigned fixed_row_7(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d,size_t plane){
+    return ng_fixed_row_avx2(s,out,row,d,plane,128);
 }
 __attribute__((target("avx2")))
-static unsigned fixed_row_8(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
-    return ng_fixed_row_avx2(s,out,row,d,256);
+static unsigned fixed_row_8(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d,size_t plane){
+    return ng_fixed_row_avx2(s,out,row,d,plane,256);
 }
 __attribute__((target("avx2")))
-static unsigned fixed_row_9(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
-    return ng_fixed_row_avx2(s,out,row,d,512);
+static unsigned fixed_row_9(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d,size_t plane){
+    return ng_fixed_row_avx2(s,out,row,d,plane,512);
 }
 __attribute__((target("avx2")))
-static unsigned fixed_row_10(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
-    return ng_fixed_row_avx2(s,out,row,d,1024);
+static unsigned fixed_row_10(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d,size_t plane){
+    return ng_fixed_row_avx2(s,out,row,d,plane,1024);
 }
 __attribute__((target("avx2")))
-static unsigned fixed_row_11(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
-    return ng_fixed_row_avx2(s,out,row,d,2048);
+static unsigned fixed_row_11(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d,size_t plane){
+    return ng_fixed_row_avx2(s,out,row,d,plane,2048);
 }
 __attribute__((target("avx2")))
-static unsigned fixed_row_12(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
-    return ng_fixed_row_avx2(s,out,row,d,4095);
+static unsigned fixed_row_12(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d,size_t plane){
+    return ng_fixed_row_avx2(s,out,row,d,plane,4095);
 }
-static inline unsigned fixed_row(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d,unsigned m){
+static inline unsigned fixed_row(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d,size_t plane,unsigned m){
     switch(m){
-    case 0:return fixed_row_0(s,out,row,d);
-    case 1:return fixed_row_1(s,out,row,d);
-    case 2:return fixed_row_2(s,out,row,d);
-    case 3:return fixed_row_3(s,out,row,d);
-    case 4:return fixed_row_4(s,out,row,d);
-    case 5:return fixed_row_5(s,out,row,d);
-    case 6:return fixed_row_6(s,out,row,d);
-    case 7:return fixed_row_7(s,out,row,d);
-    case 8:return fixed_row_8(s,out,row,d);
-    case 9:return fixed_row_9(s,out,row,d);
-    case 10:return fixed_row_10(s,out,row,d);
-    case 11:return fixed_row_11(s,out,row,d);
-    default:return fixed_row_12(s,out,row,d);
+    case 0:return fixed_row_0(s,out,row,d,plane);
+    case 1:return fixed_row_1(s,out,row,d,plane);
+    case 2:return fixed_row_2(s,out,row,d,plane);
+    case 3:return fixed_row_3(s,out,row,d,plane);
+    case 4:return fixed_row_4(s,out,row,d,plane);
+    case 5:return fixed_row_5(s,out,row,d,plane);
+    case 6:return fixed_row_6(s,out,row,d,plane);
+    case 7:return fixed_row_7(s,out,row,d,plane);
+    case 8:return fixed_row_8(s,out,row,d,plane);
+    case 9:return fixed_row_9(s,out,row,d,plane);
+    case 10:return fixed_row_10(s,out,row,d,plane);
+    case 11:return fixed_row_11(s,out,row,d,plane);
+    default:return fixed_row_12(s,out,row,d,plane);
     }
 }
 #endif
@@ -109,36 +109,38 @@ static inline uint8_t pyramid(uint8_t r) {return (uint8_t)(((unsigned)r<<1)^(0u-
 static int min_i(int a,int b){return a<b?a:b;}
 static int max_i(int a,int b){return a>b?a:b;}
 static int clamp_i(int x,int l,int h){return x<l?l:x>h?h:x;}
-static inline void fixed_single(const uint8_t* __restrict src,uint8_t* __restrict out,unsigned d,unsigned M){
+static inline void fixed_single(const uint8_t* __restrict src,uint8_t* __restrict out,ng_geometry g,unsigned M){
+    const unsigned d=g.x; const size_t plane=(size_t)g.x*g.y;
     int simd=0;
 #if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
     simd=!ng_disable_avx2&&__builtin_cpu_supports("avx2");
     uint8_t* outputs[12]={0};outputs[M]=out;
 #endif
-    for(unsigned z=0;z<d;z++)for(unsigned y=0;y<d;y++){
-        const size_t row=((size_t)z*d+y)*d;
-        out[row]=pyramid((uint8_t)(src[row]-ng_directional_base(src,row,M,0,y,z,d)));
+    for(unsigned z=0;z<g.z;z++)for(unsigned y=0;y<g.y;y++){
+        const size_t row=((size_t)z*g.y+y)*d;
+        out[row]=pyramid((uint8_t)(src[row]-ng_directional_base_xyz(src,row,M,0,y,z,d,plane)));
         // Dispatch once per volume, with constant predictor and interior-axis
         // availability. This lets the compiler vectorize independent values;
         // the predictor definition and boundary fallback remain shared.
         unsigned begin=1;
 #if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
-        if(simd&&z&&y)begin=fixed_row(src,outputs,row,d,M);
+        if(simd&&z&&y)begin=fixed_row(src,outputs,row,d,plane,M);
 #endif
         for(unsigned x=begin;x<d;x++){
             size_t i=row+x;
-            out[i]=pyramid((uint8_t)(src[i]-ng_directional_base(src,i,M,1,y,z,d)));
+            out[i]=pyramid((uint8_t)(src[i]-ng_directional_base_xyz(src,i,M,1,y,z,d,plane)));
         }
     }
 }
-void vc_ng_fixed_candidates(const uint8_t* restrict src,uint8_t* const* buffers,unsigned d,unsigned mask){
+void vc_ng_fixed_candidates(const uint8_t* restrict src,uint8_t* const* buffers,ng_geometry g,unsigned mask){
+    const unsigned d=g.x; const size_t plane=(size_t)g.x*g.y;
 
     if(mask!=4095){
         // Fixed selections need only the requested predictor. Share the same
         // boundary/predictor definition rather than constructing other arrays.
         for(unsigned m=0;m<12;m++)if(mask&(1u<<m)){
             switch(m){
-#define NG_FIXED_SINGLE(M) case M: fixed_single(src,buffers[m],d,M);break;
+#define NG_FIXED_SINGLE(M) case M: fixed_single(src,buffers[m],g,M);break;
                 NG_FIXED_SINGLE(0) NG_FIXED_SINGLE(1) NG_FIXED_SINGLE(2) NG_FIXED_SINGLE(3)
                 NG_FIXED_SINGLE(4) NG_FIXED_SINGLE(5) NG_FIXED_SINGLE(6) NG_FIXED_SINGLE(7)
                 NG_FIXED_SINGLE(8) NG_FIXED_SINGLE(9) NG_FIXED_SINGLE(10) NG_FIXED_SINGLE(11)
@@ -149,21 +151,20 @@ void vc_ng_fixed_candidates(const uint8_t* restrict src,uint8_t* const* buffers,
     }
     // Generate the complete fixed palette with one shared neighborhood load.
     uint8_t* out[12];for(unsigned m=0;m<12;m++)out[m]=buffers[m];
-    const size_t plane=(size_t)d*d;
     int simd=0;
 #if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
     simd=!ng_disable_avx2&&__builtin_cpu_supports("avx2");
 #endif
-    for(unsigned z=0;z<d;z++)for(unsigned y=0;y<d;y++){
-        const size_t row=((size_t)z*d+y)*d;
+    for(unsigned z=0;z<g.z;z++)for(unsigned y=0;y<g.y;y++){
+        const size_t row=((size_t)z*g.y+y)*d;
         if(!z||!y){
-            for(unsigned m=0;m<12;m++)for(unsigned x=0;x<d;x++)out[m][row+x]=pyramid((uint8_t)(src[row+x]-ng_directional_base(src,row+x,m,x,y,z,d)));
+            for(unsigned m=0;m<12;m++)for(unsigned x=0;x<d;x++)out[m][row+x]=pyramid((uint8_t)(src[row+x]-ng_directional_base_xyz(src,row+x,m,x,y,z,d,plane)));
             continue;
         }
-        for(unsigned m=0;m<12;m++)out[m][row]=pyramid((uint8_t)(src[row]-ng_directional_base(src,row,m,0,y,z,d)));
+        for(unsigned m=0;m<12;m++)out[m][row]=pyramid((uint8_t)(src[row]-ng_directional_base_xyz(src,row,m,0,y,z,d,plane)));
         unsigned begin=1;
 #if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
-        if(simd)begin=fixed_row_12(src,out,row,d);
+        if(simd)begin=fixed_row_12(src,out,row,d,plane);
 #endif
         for(unsigned x=begin;x<d;x++){
             size_t i=row+x;int v=src[i],a=src[i-1],b=src[i-d],c=src[i-plane];

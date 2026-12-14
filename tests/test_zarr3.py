@@ -65,12 +65,14 @@ def test_unsharded_roundtrip(dtype):
     np.testing.assert_array_equal(zarr.open_array(store, mode="r")[...], data)
 
 
-def test_unsharded_chunk_is_a_plain_frame():
-    data = volume((64, 64, 64))
+@pytest.mark.parametrize('shape',[(64,64,64),(32,128,128),(64,32,96)])
+def test_unsharded_chunk_is_a_plain_frame(shape):
+    data = volume(shape)
     store = MemoryStore()
-    create(store, data, chunks=(64, 64, 64))
+    create(store, data, chunks=shape)
     raw = store._store_dict["c/0/0/0"].to_bytes()
     assert raw[:4] == b"NCF1"
+    np.testing.assert_array_equal(zarr.open_array(store, mode='r')[...],data)
 
 
 @pytest.mark.parametrize("predictor", ["faster", "fast", "small", "slower", "delta"])

@@ -8,7 +8,7 @@ NG_RATTR static inline void NG_RNAME(int width,const ng_bank_compact_column*cols
 ,const uint8_t (*block_flags)[32],const uint8_t (*raw_bytes)[32]
 #endif
 #ifdef NG_RFUSED
-,const uint8_t*up,const uint8_t*back,const uint8_t*upback,int neighbor_stride
+,const uint8_t*up,const uint8_t*back,const uint8_t*upback,int neighbor_stride,int origin
 #endif
 #ifdef NG_RBLOCKW
 /* block_w[k*blocks+b][row]: in-row weight k (k<3) or the feature weight (k=3) of selector block b */
@@ -35,7 +35,7 @@ NG_RATTR static inline void NG_RNAME(int width,const ng_bank_compact_column*cols
 #endif
 #ifdef NG_RFUSED
         NG_RV previous_b=NG_RSET(0),previous_d=NG_RSET(0),previous_bd=NG_RSET(0);
-        if(start){
+        if(start||origin){
             NG_RV b=_mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i*)(up+(start-1)*neighbor_stride)));
             NG_RV d=_mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i*)(back+(start-1)*neighbor_stride)));
             NG_RV bd=_mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i*)(upback+(start-1)*neighbor_stride)));
@@ -47,7 +47,7 @@ NG_RATTR static inline void NG_RNAME(int width,const ng_bank_compact_column*cols
 #define NG_COMPACT_LOAD(F) NG_RLOAD((const NG_RV*)(c->F+NG_RSTEP*h))
 #ifdef NG_RBLOCKW
             {
-                const int blocks=VCN_LC_D/(int)selector_edge,block=x/(int)selector_edge;
+                const int blocks=width/(int)selector_edge,block=x/(int)selector_edge;
                 w0=NG_RLOAD((const NG_RV*)(block_w[block]+NG_RSTEP*h));
                 w1=NG_RLOAD((const NG_RV*)(block_w[blocks+block]+NG_RSTEP*h));
                 w2=NG_RLOAD((const NG_RV*)(block_w[2*blocks+block]+NG_RSTEP*h));
@@ -59,10 +59,15 @@ NG_RATTR static inline void NG_RNAME(int width,const ng_bank_compact_column*cols
             flags=_mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i*)block_flags[x>>selector_shift]));
 #ifdef NG_RFUSED
             NG_RV direction=NG_RSRL(flags,4);
-            if(!x)direction=NG_RAND(direction,NG_RSET(6));
+            if(!(origin+x))direction=NG_RAND(direction,NG_RSET(6));
             flags=NG_RAND(flags,NG_RSET(15));
 #endif
-            if(!x)flags=NG_RAND(flags,NG_RBLEND(NG_RSET(13),NG_RSET(9),NG_REQ(NG_RAND(flags,two),two)));
+#ifdef NG_RFUSED
+            if(!(origin+x))
+#else
+            if(!x)
+#endif
+                flags=NG_RAND(flags,NG_RBLEND(NG_RSET(13),NG_RSET(9),NG_REQ(NG_RAND(flags,two),two)));
 #else
             flags=NG_COMPACT_LOAD(flags);
 #endif

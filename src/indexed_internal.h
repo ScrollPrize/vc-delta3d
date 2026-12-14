@@ -26,7 +26,6 @@ static int voxels(const uint32_t s[3],uint64_t*n) {
 static int leaf_shape(const uint32_t s[3]) {
     uint64_t n;return voxels(s,&n)&&s[2]<=1024&&(uint64_t)s[0]*s[1]<=65536;
 }
-static int cube(const uint32_t s[3]) {return s[0]==s[1]&&s[1]==s[2];}
 static int full(const vc_indexed_leaf*l,const uint32_t s[3]) {
     return !l->origin[0]&&!l->origin[1]&&!l->origin[2]&&!memcmp(l->shape,s,3*sizeof(*s));
 }

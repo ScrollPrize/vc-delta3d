@@ -13,7 +13,8 @@
 #include <float.h>
 
 typedef struct {
-    unsigned d, third, assisted, ids[3];
+    ng_geometry geometry;
+    unsigned third, assisted, ids[3];
     size_t n, blocks;
     const uint8_t *src;
     vc_ng_occupancy zero;
@@ -87,11 +88,11 @@ static int screen(medium_state *s,unsigned *singleton)
     vc_ng_fit plain={0},fitted={0};
     vc_ng_distribution stats;
     double rank[12],best=DBL_MAX;unsigned top[2]={0,0};int ok=0;
-    if(!proxy||!activity||vc_ng_screen_proxy(s->src,s->d,s->zero.count?s->zero.empty:NULL,proxy))goto done;
+    if(!proxy||!activity||vc_ng_screen_proxy(s->src,s->geometry,s->zero.count?s->zero.empty:NULL,proxy))goto done;
     ng_current_geometry=(ng_geometry){d,d,d};
-    if(s->zero.count&&!vc_ng_scan(&zeros,proxy,d))goto done;
+    if(s->zero.count&&!vc_ng_scan(&zeros,proxy,ng_cube(d)))goto done;
     for(unsigned m=0;m<12;++m){fixed[m]=malloc(n);if(!fixed[m])goto done;}
-    vc_ng_fixed_candidates(proxy,fixed,d,4095);
+    vc_ng_fixed_candidates(proxy,fixed,ng_cube(d),4095);
     for(unsigned m=0;m<12;++m){
         if(ng_activity_symbol_values(fixed[m],activity)||
             !vc_ng_distribution_fit(&stats,fixed[m],activity,n,zeros.mask,0))goto done;
@@ -128,20 +129,20 @@ done:
     ng_current_geometry=saved;return ok;
 }
 
-int vc_ng_medium_encode(const uint8_t *src,unsigned d,uint8_t *out,size_t cap,size_t *written)
+int vc_ng_medium_encode(const uint8_t *src,ng_geometry g,uint8_t *out,size_t cap,size_t *written)
 {
-    if(!src||!out||!written||!ng_geometry_valid(d,d,d))return -1;
+    if(!src||!out||!written||!ng_geometry_valid(g.x,g.y,g.z))return -1;
     const ng_geometry saved=ng_current_geometry;
     const unsigned old_edge=ng_choice_edge;
-    ng_current_geometry=(ng_geometry){(int)d,(int)d,(int)d};ng_choice_edge=4;
+    ng_current_geometry=g;ng_choice_edge=4;
     medium_state *s=calloc(1,sizeof(*s));
     uint8_t *frame=NULL,*trial=NULL;size_t frame_size=0,trial_size=0;
     uint16_t t[15];unsigned singleton=0;int rc=-1;
     if(!s)goto done;
-    s->src=src;s->d=d;s->n=(size_t)d*d*d;s->blocks=s->n/64;
-    if(!vc_ng_scan(&s->zero,src,d))goto done;
+    s->src=src;s->geometry=g;s->n=ng_voxels(g);s->blocks=s->n/64;
+    if(!vc_ng_scan(&s->zero,src,g))goto done;
     if(s->zero.count==s->blocks){
-        if(!vc_ng_frame_all_zero(d,&frame,&frame_size))goto done;
+        if(!vc_ng_frame_all_zero(g,&frame,&frame_size))goto done;
         goto finish;
     }
     s->choices=calloc(s->blocks,1);
@@ -149,7 +150,7 @@ int vc_ng_medium_encode(const uint8_t *src,unsigned d,uint8_t *out,size_t cap,si
     if(!screen(s,&singleton))goto done;
     s->candidate[0]=malloc(s->n);s->candidate[s->third]=malloc(s->n);
     if(!s->candidate[0]||!s->candidate[s->third])goto done;
-    vc_ng_fixed_candidates(src,s->candidate,d,1u|(1u<<s->third));
+    vc_ng_fixed_candidates(src,s->candidate,g,1u|(1u<<s->third));
     const int cfg[6]={3,3,1,16,40,128};
     if(!vc_ng_fit_input(&s->fits[0],src,cfg,NULL,s->zero.mask,NULL,NULL,NULL))goto done;
     if(s->assisted&&!vc_ng_fit_input(&s->fits[1],src,cfg,s->candidate[s->third],s->zero.mask,NULL,NULL,NULL))goto done;
@@ -160,8 +161,8 @@ int vc_ng_medium_encode(const uint8_t *src,unsigned d,uint8_t *out,size_t cap,si
     s->activity=malloc(s->n*sizeof(*s->activity));s->block=malloc(s->n*sizeof(*s->block));
     if(!s->candidate[12]||(s->assisted&&!s->candidate[24+s->third])||!s->canonical||
         !s->symbols||!s->classes||!s->activity||!s->block)goto done;
-    for(unsigned z=0;z<d;++z)for(unsigned y=0;y<d;++y)for(unsigned x=0;x<d;++x)
-        s->block[((size_t)z*d+y)*d+x]=((z/4)*(d/4)+y/4)*(d/4)+x/4;
+    for(unsigned z=0;z<g.z;++z)for(unsigned y=0;y<g.y;++y)for(unsigned x=0;x<g.x;++x)
+        s->block[((size_t)z*g.y+y)*g.x+x]=((z/4)*(g.y/4)+y/4)*(g.x/4)+x/4;
     if(!evaluate(s,0))goto done;
     for(unsigned k=0;k<3;++k)
         if(!vc_ng_distribution_fit(&s->stats[k],s->candidate[s->ids[k]],s->activity,s->n,s->zero.mask,1))goto done;
@@ -170,7 +171,7 @@ int vc_ng_medium_encode(const uint8_t *src,unsigned d,uint8_t *out,size_t cap,si
     vc_ng_model models[2]={{s->fits[0].params,s->fits[0].param_size},{s->fits[1].params,s->fits[1].param_size}};
     vc_ng_choice menu[3]={{0,0,0,{0,0}},{0,255,1,{0,0}},{s->third,s->assisted?1u:255u,2,{0,0}}};
     if(s->assisted)memcpy(menu[2].weights,s->fits[1].weights,sizeof(menu[2].weights));
-    if(!vc_ng_frame_encode_zeros(d,models,s->assisted?2:1,menu,3,s->choices,s->symbols,t,
+    if(!vc_ng_frame_encode_zeros(g,models,s->assisted?2:1,menu,3,s->choices,s->symbols,t,
         s->classes,s->zero.count?s->zero.empty:NULL,&frame,&frame_size))goto done;
     /* The screen chooses one singleton trial; no additional full menu search. */
     memset(s->choices,singleton,s->blocks);
@@ -183,7 +184,7 @@ int vc_ng_medium_encode(const uint8_t *src,unsigned d,uint8_t *out,size_t cap,si
         if(singleton==2)memcpy(single.weights,f->weights,sizeof(single.weights));
     }
     memset(s->choices,0,s->blocks);
-    if(!vc_ng_frame_encode_zeros(d,models,nm,&single,1,s->choices,s->symbols,t,s->classes,
+    if(!vc_ng_frame_encode_zeros(g,models,nm,&single,1,s->choices,s->symbols,t,s->classes,
         s->zero.count?s->zero.empty:NULL,&trial,&trial_size))goto done;
     if(trial_size<frame_size){free(frame);frame=trial;frame_size=trial_size;trial=NULL;}
 finish:

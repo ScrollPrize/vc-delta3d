@@ -9,21 +9,20 @@ int ng_set_isa_limit(int);
 
 /* Every preset must write the same bytes with the vector kernels and with the
  * plain C kernels, and each must decode the other's frames. */
-static void kernels_agree(void) {
-    enum { D=64 };
-    const size_t n=(size_t)D*D*D;
+static void kernels_agree(unsigned X,unsigned Y,unsigned Z) {
+    const size_t n=(size_t)X*Y*Z;
     uint8_t *src=malloc(n),*decoded=malloc(n);
     uint32_t state=12345;
-    for(unsigned z=0;z<D;++z)for(unsigned y=0;y<D;++y)for(unsigned x=0;x<D;++x){
+    for(unsigned z=0;z<Z;++z)for(unsigned y=0;y<Y;++y)for(unsigned x=0;x<X;++x){
         state=state*1664525u+1013904223u;
         /* A smooth ramp with noise, a constant slab and an empty corner. */
         unsigned v=2*x+y+3*z/2+(state>>29);
         if(z<8)v=200;
         if(x>=40&&y>=40)v=0;
-        src[((size_t)z*D+y)*D+x]=(uint8_t)v;
+        src[((size_t)z*Y+y)*X+x]=(uint8_t)v;
     }
     vc_encode_options opt=vc_default_options();
-    opt.shape[0]=opt.shape[1]=opt.shape[2]=D;
+    opt.shape[0]=Z;opt.shape[1]=Y;opt.shape[2]=X;
     const vc_preset presets[]={VC_FASTER,VC_FAST,VC_BALANCED,VC_SMALL,VC_SLOWER,VC_MEDIUM,VC_SLOW};
     for(unsigned p=0;p<sizeof(presets)/sizeof(*presets);++p){
         uint8_t *frame[2];size_t bytes[2];
@@ -31,6 +30,7 @@ static void kernels_agree(void) {
         for(unsigned k=0;k<2;++k){
             assert(!ng_set_isa_limit(k?128:0));
             assert(vc_compress(src,n,&opt,&frame[k],&bytes[k]));
+            assert(!memcmp(frame[k],"NCF1",4));
         }
         assert(bytes[0]==bytes[1]&&!memcmp(frame[0],frame[1],bytes[0]));
         for(unsigned k=0;k<3;++k){
@@ -44,8 +44,48 @@ static void kernels_agree(void) {
     free(src);free(decoded);
 }
 
+static void rectangular_channels(void) {
+    const uint32_t shapes[][3]={{32,64,96},{64,32,128},{32,128,128},{32,32,1056}};
+    const vc_preset presets[]={VC_FASTER,VC_FAST,VC_BALANCED,VC_SMALL,VC_MEDIUM,VC_SLOW,VC_SLOWER};
+    for(unsigned s=0;s<4;s++){
+        size_t n=(size_t)shapes[s][0]*shapes[s][1]*shapes[s][2],bytes;
+        uint8_t *src=calloc(2*n,1),*out=malloc(2*n),*frame=NULL;
+        assert(src&&out);
+        vc_encode_options opt=vc_default_options();
+        memcpy(opt.shape,shapes[s],sizeof(opt.shape));
+        for(unsigned p=0;p<7;p++){
+            opt.preset=presets[p];opt.channels=0;
+            assert(vc_compress(src,n,&opt,&frame,&bytes));
+            assert(!memcmp(frame,s==3?"NGI1":"NCF1",4));
+            assert(vc_decompress(frame,bytes,out,n)&&!memcmp(src,out,n));
+            vc_free(frame);
+        }
+        /* A shared rectangular template, both channel storage layouts. */
+        if(s!=3)for(unsigned layout=0;layout<2;layout++){
+            opt.preset=VC_FAST;opt.channels=2;opt.layout=layout;
+            for(size_t i=0;i<2*n;i++)src[i]=(uint8_t)((i/11+i/97)%17);
+            assert(vc_compress(src,2*n,&opt,&frame,&bytes));
+            assert(vc_decompress(frame,bytes,out,2*n)&&!memcmp(src,out,2*n));
+            vc_chunk_index idx;assert(vc_index_read(frame,bytes,bytes,&idx)&&idx.leaf_count==2);
+            for(size_t j=0;j<2;j++){
+                vc_indexed_leaf *l=idx.leaves+j;
+                assert(!memcmp(l->shape,shapes[s],sizeof(l->shape)));
+                assert(vc_indexed_leaf_decode(frame+l->offset,(size_t)l->length,l,out,n));
+                for(size_t i=0;i<n;i++)assert(out[i]==src[layout?2*i+l->channel:n*l->channel+i]);
+            }
+            vc_index_free(&idx);vc_free(frame);
+        }
+        free(src);free(out);
+    }
+}
+
 int main(void) {
-    kernels_agree();
+    rectangular_channels();
+    kernels_agree(64,64,64);
+    kernels_agree(128,128,32);
+    kernels_agree(32,128,64);
+    kernels_agree(128,32,64);
+    kernels_agree(96,64,32); /* non-power-of-two, runtime geometry */
     size_t n=32u*32*32;
     uint8_t *src=malloc(4*n),*decoded=malloc(4*n); assert(src&&decoded);
     /* Empty and nonempty block regions force nonuniform selectors as well as
@@ -85,16 +125,18 @@ int main(void) {
     uint8_t *frame;size_t bytes;opt.preset=(vc_preset)2;
     assert(!vc_compress(src,n,&opt,&frame,&bytes));opt.preset=(vc_preset)7;
     assert(!vc_compress(src,n,&opt,&frame,&bytes));
-    /* Noncubic chunks use cubic leaves with the requested preset. */
+    /* Rectangular leaves retain independent indexed decoding. */
     const uint32_t shapes[3][3]={{32,32,64},{32,64,32},{64,32,32}};
     vc_partition_node leaf={4,0};
     for(unsigned k=0;k<3;k++){
-        assert(!vc_indexed_encode(src,2*n,shapes[k],1,0,VC_FAST,&leaf,1,&frame,&bytes));
+        assert(vc_indexed_encode(src,2*n,shapes[k],1,0,VC_FAST,&leaf,1,&frame,&bytes));
+        assert(vc_decompress(frame,bytes,decoded,2*n)&&!memcmp(src,decoded,2*n));
+        vc_free(frame);
         assert(vc_indexed_encode(src,2*n,shapes[k],1,0,VC_FAST,NULL,0,&frame,&bytes));
         assert(vc_decompress(frame,bytes,decoded,2*n)&&!memcmp(src,decoded,2*n));
-        vc_chunk_index idx;assert(vc_index_read(frame,bytes,bytes,&idx)&&idx.leaf_count==2);
+        vc_chunk_index idx;assert(vc_index_read(frame,bytes,bytes,&idx)&&idx.leaf_count==1);
         vc_indexed_leaf*l=idx.leaves;
-        assert(vc_indexed_leaf_decode(frame+l->offset,(size_t)l->length,l,decoded,n));
+        assert(vc_indexed_leaf_decode(frame+l->offset,(size_t)l->length,l,decoded,2*n));
         assert(!vc_decompress(frame+l->offset,(size_t)l->length,decoded,2*n));
         vc_index_free(&idx);
         vc_free(frame);

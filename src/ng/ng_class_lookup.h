@@ -1,10 +1,10 @@
 /* Shared exact activity -> predictor bias / entropy class lookup. */
 #if VCN_HAVE_AVX2
-__attribute__((target("avx2"))) static void ng_bank_class_lookup(const uint8_t*e,size_t ri,const uint32_t*table,uint16_t*restrict pre,uint8_t*restrict entropy_class){
+__attribute__((target("avx2"),always_inline)) static inline void ng_bank_class_span(const uint8_t*e,size_t ri,const uint32_t*table,uint16_t*restrict pre,uint8_t*restrict entropy_class,int width,size_t rp,size_t sp){
     const __m256i mask=_mm256_set1_epi32(65535);
     __m256i act=_mm256_setzero_si256();
-    for(int x=0;x<VCN_LC_D;x+=8){
-        if(!(x&15))act=vcn_lc_activity16(e,ri+x);
+    for(int x=0;x<width;x+=8){
+        if(!(x&15))act=vcn_lc_activity16_strided(e,ri+x,rp,sp);
         __m128i a=(x&8)?_mm256_extracti128_si256(act,1):_mm256_castsi256_si128(act);
         __m256i ix=_mm256_cvtepu16_epi32(a);
         __m256i values=_mm256_i32gather_epi32((const int*)table,ix,4);
@@ -16,9 +16,17 @@ __attribute__((target("avx2"))) static void ng_bank_class_lookup(const uint8_t*e
         _mm_storel_epi64((__m128i*)(entropy_class+x),_mm_packus_epi16(c,c));
     }
 }
+__attribute__((target("avx2"))) static void ng_bank_class_lookup(const uint8_t*e,size_t ri,const uint32_t*table,uint16_t*restrict pre,uint8_t*restrict entropy_class){
+#ifdef NG_HYBRID_DECODE
+    const int width=VCN_LC_D;const size_t rp=VCN_LC_RP,sp=VCN_LC_SP;
+    for(int x=0;x<width;x+=32)ng_bank_class_span(e,ri+x,table,pre+x,entropy_class+x,32,rp,sp);
+#else
+    ng_bank_class_span(e,ri,table,pre,entropy_class,VCN_LC_D,VCN_LC_RP,VCN_LC_SP);
+#endif
+}
 #ifdef NG_HAVE_WIDE_PRE
 __attribute__((target("avx512f,avx512bw"),always_inline)) static inline __m512i ng_bank_class_wide32(const uint8_t*e,size_t ri,const uint32_t*table,__m512i pre,uint8_t*cls){
-        __m512i a=vcn_lc_activity32(e,ri);
+        __m512i a=vcn_lc_activity32_strided(e,ri,VCN_LC_RP,VCN_LC_SP);
         __m512i lo=_mm512_i32gather_epi32(_mm512_cvtepu16_epi32(_mm512_castsi512_si256(a)),table,4);
         __m512i hi=_mm512_i32gather_epi32(_mm512_cvtepu16_epi32(_mm512_extracti64x4_epi64(a,1)),table,4);
         __m512i bias=_mm512_inserti64x4(_mm512_castsi256_si512(_mm512_cvtepi32_epi16(lo)),_mm512_cvtepi32_epi16(hi),1);

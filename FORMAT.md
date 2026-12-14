@@ -10,8 +10,8 @@ encoder preset or any Zarr-side metadata.
 
 | Magic | What it is | Written for |
 |---|---|---|
-| `NCF1` | One preset-coded uint8 field (the NG/Delta3D frame) | A single cubic uint8 chunk, 32-aligned, edge ≤ 256, preset fast…slower |
-| `NGI1` | Index over several NCF1 leaves (channels and/or spatial partitions) | Multi-channel, rectangular or larger uint8 chunks, preset fast…slower |
+| `NCF1` | One preset-coded uint8 field (the NG/Delta3D frame) | A single 32-aligned uint8 field, X ≤ 1024 and Y×Z ≤ 65536 |
+| `NGI1` | Index over NCF1 leaves (channels and/or spatial partitions) | Multi-channel, explicitly indexed or oversized 32-aligned uint8 chunks |
 | `D3D1` | Original Delta3D: delta filter + rANS, scalar (v1) or per-channel (v2) | `preset=delta`, uint16/int16, quantization > 1, or dimensions not divisible by 32 |
 
 How they relate:
@@ -248,9 +248,10 @@ take 40 index bytes + 32 leaf-prefix bytes = 72 bytes of framing.
 ### 2.5 Encoder and API notes
 
 - Default multi-channel encoding is a channel repeat around one spatial
-  partition. Rectangular or large inputs are split into cubic leaves.
-  Explicit plans may use any splits and repeats but must produce cubic leaves;
-  readers accept rectangular leaves.
+  partition. Cubic and rectangular leaves use the same preset encoder.
+  Spatial splitting is needed only beyond X ≤ 1024 and Y×Z ≤ 65536.
+  Explicit plans may use any valid splits and repeats; all extents are
+  multiples of 32. This does not change the existing frame layout.
 - The API describes plans as `(axis, cut)` pairs with axis numbers that differ
   from the wire tags: 0/1/2 split Z/Y/X, 3 split channels, 4 leaf,
   5/6/7 repeat Z/Y/X, 8 repeat channels; for repeats, `cut` is the count.

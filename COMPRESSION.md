@@ -131,11 +131,16 @@ decoder.
 
 ### Larger, rectangular and multi-channel chunks
 
-Encoding works on cubic leaves of up to 256³. Larger or rectangular chunks are
-split into cubic leaves, and channels are coded one at a time; the leaves are
-stored in an NGI1 container. Each leaf is compressed independently, with its
+Encoding works on cubic or rectangular fields with dimensions divisible by 32,
+X ≤ 1024 and Y×Z ≤ 65536. Larger chunks are split into valid leaves, and
+channels are coded one at a time; these leaves are stored in an NGI1
+container. Each leaf is compressed independently, with its
 own models and statistics, which is what makes byte-range reads of single
 leaves possible.
+
+Keeping a rectangle in one frame also keeps its fitting buffers together.
+For very large fields this uses more peak memory than many small independent
+leaves; an explicit indexed partition can still bound that working set.
 
 ## The original Delta3D codec (D3D1: delta)
 

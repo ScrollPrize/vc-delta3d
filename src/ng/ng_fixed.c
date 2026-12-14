@@ -1,11 +1,11 @@
 /* Compile the SAME kernels with constant geometry, selected by CMake. No copied
  * predictor, entropy, scheduling or reconstruction implementation. */
-#ifndef NG_FIXED_GEOMETRY
-#error "Set NG_FIXED_GEOMETRY for this kernel instantiation"
+#if !defined(NG_FIXED_GEOMETRY) && !defined(NG_FIXED_X)
+#error "Set NG_FIXED_GEOMETRY or NG_FIXED_X/Y for this kernel instantiation"
 #endif
-#define NG_FIXED_NAME_IMPL(d,s) ng_fixed##d##s
-#define NG_FIXED_NAME_EXPAND(d,s) NG_FIXED_NAME_IMPL(d,s)
-#define NG_FIXED_NAME(s) NG_FIXED_NAME_EXPAND(NG_FIXED_GEOMETRY,s)
+#define NG_FIXED_NAME_IMPL(id,s) id##s
+#define NG_FIXED_NAME_EXPAND(id,s) NG_FIXED_NAME_IMPL(id,s)
+#define NG_FIXED_NAME(s) NG_FIXED_NAME_EXPAND(NG_KERNEL_ID,s)
 #include "ng_geometry.h"
 #include "residual_bridge.h"
 #include "ng_kernels.h"

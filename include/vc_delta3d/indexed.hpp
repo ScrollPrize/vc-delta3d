@@ -15,7 +15,7 @@ struct PartitionNode {
 };
 struct IndexedOptions {
     Predictor preset=Predictor::Fast;
-    std::vector<PartitionNode> partition; // empty: channel repeat + cubic leaves
+    std::vector<PartitionNode> partition; // empty: channel repeat + valid spatial leaves
 };
 enum class LeafCodec : unsigned char { Choice=16 };
 struct IndexedLeaf {
@@ -39,7 +39,7 @@ std::optional<std::uint32_t> indexedHeaderSize(std::span<const std::byte> prefix
 // Throws invalid_argument on malformed input. Does NOT fetch/decode payloads.
 ChunkIndex readIndex(std::span<const std::byte> header,std::uint64_t objectBytes);
 // Input is uint8 only. Spatial extents/cuts are positive multiples of32.
-// Encoder leaves are cubic and use the selected preset; decoding also accepts rectangles.
+// Rectangular leaves use the selected preset, with X<=1024 and Y*Z<=65536.
 std::vector<std::byte> compressIndexed(std::span<const std::byte> input,
     std::array<int,3> shapeZYX,int channels,ChannelLayout layout,
     const IndexedOptions& options={});

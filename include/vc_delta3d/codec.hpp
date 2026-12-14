@@ -53,7 +53,7 @@ namespace vc_delta3d {
 //
 // Predictor applied before entropy coding (header byte 7, bits 0-3).
 // Delta explicitly retains the legacy algorithm and version-1 frame.
-// Presets emit NCF1 for scalar cubes and NGI1 for indexed spatial/channel
+// Presets emit NCF1 for valid scalar rectangles and NGI1 for indexed spatial/channel
 // partitions. Regular APIs fall back to legacy Delta/D3D1 for 16-bit data,
 // quantization, or dimensions not divisible by32; invalid inputs still fail.
 enum class Predictor { Delta = 1, Fast = 3, Medium = 4, Slow = 5, Slower = 6,
@@ -103,7 +103,7 @@ inline constexpr int kQuantizationMaxError2 = 5;
 // Compresses one decoded chunk of shapeZYX elements of elemSize bytes.
 // quantBinWidth 1 is lossless; larger widths quantize first (see above).
 // Presets require elemSize=1, quant=1 and32-aligned dimensions;
-// non-cubic/large shapes use the NGI1 indexed spatial container.
+// shapes beyond X<=1024 or Y*Z<=65536 use the NGI1 indexed spatial container.
 // Throws std::invalid_argument unless input.size() equals z*y*x*elemSize
 // with elemSize 1 or 2, and quantBinWidth is in [1, 255].
 std::vector<std::byte> compress(std::span<const std::byte> input,

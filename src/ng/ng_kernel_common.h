@@ -408,7 +408,12 @@ VCN_MAYBE_UNUSED static void vcn_lc_pre_c(const uint8_t *row,const vcn_lc_plist 
 }
 #if VCN_HAVE_AVX2
 #define NG_PATTR __attribute__((target("avx2")))
+#ifdef NG_HYBRID_DECODE
+#define NG_PNAME ng_pre_tile32
+#define NG_PSPAN 32
+#else
 #define NG_PNAME vcn_lc_pre_avx2_impl
+#endif
 #define NG_PV __m256i
 #define NG_PWIDTH 32
 #define NG_PSET _mm256_set1_epi16
@@ -424,6 +429,13 @@ VCN_MAYBE_UNUSED static void vcn_lc_pre_c(const uint8_t *row,const vcn_lc_plist 
   _mm256_storeu_si256((__m256i*)((P)+16),_mm256_permute2x128_si256(L,H,0x31)); \
 } while(0)
 #include "ng_pre_vector.h"
+#ifdef NG_HYBRID_DECODE
+#undef NG_PSPAN
+__attribute__((target("avx2"))) static void vcn_lc_pre_avx2_impl(const uint8_t*row,const vcn_lc_plist*pl,uint16_t bias,uint16_t*pre,unsigned needed){
+  const int width=VCN_LC_D;
+  for(int x=0;x<width;x+=32)ng_pre_tile32(row+x,pl,bias,pre+x,(needed>>(x>>5))&1u);
+}
+#endif
 #if (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11) || (defined(__clang__) && __clang_major__ >= 12)
 #define NG_HAVE_WIDE_PRE 1
 #define NG_PNAME vcn_lc_pre_avx512_impl
@@ -459,9 +471,9 @@ static void ng_pre_encode(const uint8_t*row,const vcn_lc_plist*pl,uint16_t bias,
 #define VCN_LC_PRE(r, pl, b, o) ng_pre_encode(r,pl,b,o)
 #elif VCN_HAVE_NEON
 /* the same with 16-bit multiply-adds by the whole weight (modulo 2^16, as the C form), 32 voxels per step */
-static void vcn_lc_pre_neon_impl(const uint8_t *row, const vcn_lc_plist *pl, uint16_t bias, uint16_t *restrict pre,unsigned needed) {
+static inline __attribute__((always_inline)) void ng_pre_neon_span(const uint8_t *row, const vcn_lc_plist *pl, uint16_t bias, uint16_t *restrict pre,unsigned needed,int width) {
 
-  for (int x = 0; x < VCN_LC_D; x += 32) {
+  for (int x = 0; x < width; x += 32) {
     if(!(needed & (1u<<(x>>5)))) {memset(pre+x,0,32*sizeof(*pre));continue;}
     uint16x8_t a0 = vdupq_n_u16(bias), a1 = a0, a2 = a0, a3 = a0;
     for (int k = 0; k < pl->np; k++) {
@@ -473,6 +485,14 @@ static void vcn_lc_pre_neon_impl(const uint8_t *row, const vcn_lc_plist *pl, uin
     }
     vst1q_u16(pre + x, a0), vst1q_u16(pre + x + 8, a1), vst1q_u16(pre + x + 16, a2), vst1q_u16(pre + x + 24, a3);
   }
+}
+static void vcn_lc_pre_neon_impl(const uint8_t*row,const vcn_lc_plist*pl,uint16_t bias,uint16_t*pre,unsigned needed){
+#ifdef NG_HYBRID_DECODE
+  const int width=VCN_LC_D;
+  for(int x=0;x<width;x+=32)ng_pre_neon_span(row+x,pl,bias,pre+x,(needed>>(x>>5))&1u,32);
+#else
+  ng_pre_neon_span(row,pl,bias,pre,needed,VCN_LC_D);
+#endif
 }
 static void vcn_lc_pre_neon(const uint8_t *row,const vcn_lc_plist *pl,uint16_t bias,uint16_t *pre) {
   vcn_lc_pre_neon_impl(row,pl,bias,pre,~0u);
