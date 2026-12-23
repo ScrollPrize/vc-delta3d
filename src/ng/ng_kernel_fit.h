@@ -191,6 +191,7 @@ static void vcn_lc_gram_neon(const int16_t *F, int ncp, int64_t *G) {
 static int vcn_lc_select(double *C, double *cb, double *mf, int *id, int nt, int nsel, double tr) {
     if (nsel > 0 && nsel < nt) { /* greedy forward selection by partial covariances (Schur complements) */
       double *R = (double *)malloc(sizeof(double) * nt * nt), rb[VCN_LC_MAXF];
+      if (!R) return -1;
       memcpy(R, C, sizeof(double) * nt * nt), memcpy(rb, cb, sizeof(double) * nt);
       char used[VCN_LC_MAXF] = {0};
       int ns = 0;
@@ -218,6 +219,7 @@ static int vcn_lc_select(double *C, double *cb, double *mf, int *id, int nt, int
       int m = 0, keep[VCN_LC_MAXF];
       for (int a = 0; a < nt; a++) if (used[a]) keep[m++] = a;
       double *C2 = (double *)malloc(sizeof(double) * m * m), cb2[VCN_LC_MAXF], mf2[VCN_LC_MAXF];
+      if (!C2) { free(R); return -1; }
       int id2[VCN_LC_MAXF];
       for (int a = 0; a < m; a++) {
         cb2[a] = cb[keep[a]], mf2[a] = mf[keep[a]], id2[a] = id[keep[a]];
@@ -337,28 +339,31 @@ static int vcn_lc_fit(const uint8_t *b, const vcn_lc_taps *t, int zlo, int zhi, 
      * intercept diagonal. Eliminate that intercept analytically; keep the
      * normalization by real sample mass, so both formulations are identical. */
     double *C = (double *)malloc(sizeof(double) * nt * nt), cb[VCN_LC_MAXF], mf[VCN_LC_MAXF], cn = A[(size_t)nt*n+nt], tr = 0;
-    double intercept_ratio=1.+ng_fit_intercept_weight;
-    double intercept_mass=cn*intercept_ratio, mt=bv[nt]/intercept_mass;
-    for (int a = 0; a < nt; a++) mf[a] = A[(size_t)nt * n + a] / intercept_mass;
-    for (int a = 0; a < nt; a++) {
-      cb[a] = bv[a] / cn - mf[a] * mt * intercept_ratio;
-      for (int k = 0; k < nt; k++) {
-        const double s = a >= k ? A[(size_t)a * n + k] : A[(size_t)k * n + a];
-        C[a * nt + k] = s / cn - mf[a] * mf[k] * intercept_ratio;
+    double *C0 = NULL;
+    if (C) {
+      double intercept_ratio = 1. + ng_fit_intercept_weight;
+      double intercept_mass = cn * intercept_ratio, mt = bv[nt] / intercept_mass;
+      for (int a = 0; a < nt; a++) mf[a] = A[(size_t)nt * n + a] / intercept_mass;
+      for (int a = 0; a < nt; a++) {
+        cb[a] = bv[a] / cn - mf[a] * mt * intercept_ratio;
+        for (int k = 0; k < nt; k++) {
+          const double s = a >= k ? A[(size_t)a * n + k] : A[(size_t)k * n + a];
+          C[a * nt + k] = s / cn - mf[a] * mf[k] * intercept_ratio;
+        }
+        tr += C[a * nt + a];
       }
-      tr += C[a * nt + a];
-    }
-    for (int a = 0; a < nt; a++) C[a * nt + a] += (1e-6 * tr / nt + 1e-9);
-    nt = vcn_lc_select(C,cb,mf,id,nt,nsel,tr);
-    double *C0 = (double *)malloc(sizeof(double) * nt * nt);
-    if (C0) memcpy(C0, C, sizeof(double) * nt * nt);
-    if (C0 && vcn_solve(C, cb, nt) == 0) {
-      int32_t q[VCN_LC_MAXF];
-      vcn_lc_quantize(C0, cb, q, nt);
-      double bb = mt;
-      for (int k = 0; k < nt; k++) wq[id[k]] = q[k], bb -= q[k] / 256.0 * mf[k];
-      *bias = (int32_t)(uint16_t)(int32_t)floor(bb * 256.0 + 0.5);
-      ok = 1;
+      for (int a = 0; a < nt; a++) C[a * nt + a] += (1e-6 * tr / nt + 1e-9);
+      nt = vcn_lc_select(C, cb, mf, id, nt, nsel, tr);
+      C0 = nt > 0 ? (double *)malloc(sizeof(double) * nt * nt) : NULL;
+      if (C0) memcpy(C0, C, sizeof(double) * nt * nt);
+      if (C0 && vcn_solve(C, cb, nt) == 0) {
+        int32_t q[VCN_LC_MAXF];
+        vcn_lc_quantize(C0, cb, q, nt);
+        double bb = mt;
+        for (int k = 0; k < nt; k++) wq[id[k]] = q[k], bb -= q[k] / 256.0 * mf[k];
+        *bias = (int32_t)(uint16_t)(int32_t)floor(bb * 256.0 + 0.5);
+        ok = 1;
+      }
     }
     free(C), free(C0);
   }

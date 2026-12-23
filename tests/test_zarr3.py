@@ -153,6 +153,15 @@ def test_validation():
         zarr.create_array(MemoryStore(), shape=(32,) * 2, dtype="uint8", compressors=Delta3DCodec())
     with pytest.raises(ValueError, match="signed"):
         zarr.create_array(MemoryStore(), shape=(32,) * 3, dtype="int16", compressors=Delta3DCodec(quant=2))
+    for be_dtype in (">u2", ">i2"):
+        with pytest.raises(ValueError, match="little-endian"):
+            zarr.create_array(
+                MemoryStore(),
+                shape=(32,) * 3,
+                dtype=be_dtype,
+                serializer=BytesCodec(endian="big"),
+                compressors=Delta3DCodec(),
+            )
     with pytest.warns(UserWarning, match="divisible by 32"):
         zarr.create_array(MemoryStore(), shape=(100,) * 3, chunks=(50,) * 3, dtype="uint8", compressors=Delta3DCodec())
 
