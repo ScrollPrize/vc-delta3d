@@ -345,6 +345,21 @@ static void vcn_lc_apre(const uint8_t*e,size_t ri,uint16_t*restrict a){
   if(ng_use_avx512()&&__builtin_cpu_supports("avx512bw")){
     ng_apre_wide(e,ri,a);return;
   }
+#elif VCN_HAVE_NEON && !defined(__EMSCRIPTEN__)
+  const uint8_t*n=e+ri-VCN_LC_RP,*nn=e+ri-2*VCN_LC_RP,*u=e+ri-VCN_LC_SP,*uu=e+ri-2*VCN_LC_SP;
+  for(int x=0;x<VCN_LC_D;x+=16){
+    const uint8x16_t N=vld1q_u8(n+x),U=vld1q_u8(u+x),Nw=vld1q_u8(n+x-1),Ne=vld1q_u8(n+x+1),
+                     Uw=vld1q_u8(u+x-1),Ue=vld1q_u8(u+x+1),Un=vld1q_u8(u+x-VCN_LC_RP),
+                     Us=vld1q_u8(u+x+VCN_LC_RP),NN=vld1q_u8(nn+x),UU=vld1q_u8(uu+x);
+    uint16x8_t al=vaddl_u8(vget_low_u8(N),vget_low_u8(U)),ah=vaddl_high_u8(N,U);
+    al=vaddq_u16(al,al);ah=vaddq_u16(ah,ah);
+    al=vaddq_u16(al,vaddq_u16(vaddl_u8(vget_low_u8(Nw),vget_low_u8(Ne)),vaddl_u8(vget_low_u8(Uw),vget_low_u8(Ue))));
+    ah=vaddq_u16(ah,vaddq_u16(vaddl_high_u8(Nw,Ne),vaddl_high_u8(Uw,Ue)));
+    al=vaddq_u16(al,vaddq_u16(vaddl_u8(vget_low_u8(Un),vget_low_u8(Us)),vaddl_u8(vget_low_u8(NN),vget_low_u8(UU))));
+    ah=vaddq_u16(ah,vaddq_u16(vaddl_high_u8(Un,Us),vaddl_high_u8(NN,UU)));
+    vst1q_u16(a+x,al);vst1q_u16(a+x+8,ah);
+  }
+  return;
 #endif
   ng_apre_scalar(e,ri,a);
 }
@@ -357,6 +372,12 @@ typedef struct {
   int npair, nlev[3];         /* pairs; of them nlev[0] need 1 digit, nlev[1] up to 2 */
   ptrdiff_t po[VCN_LC_MAXT / 2 + 1][2];
   int16_t pd[VCN_LC_MAXT / 2 + 1][3];
+#if VCN_HAVE_NEON && !defined(__EMSCRIPTEN__)
+  int npos, nneg, nbig;
+  ptrdiff_t pos_o[VCN_LC_MAXT + 1], neg_o[VCN_LC_MAXT + 1], big_o[VCN_LC_MAXT + 1];
+  uint8_t pos_w[VCN_LC_MAXT + 1], neg_w[VCN_LC_MAXT + 1];
+  uint16_t big_w[VCN_LC_MAXT + 1];
+#endif
 } vcn_lc_plist;
 static void vcn_lc_mkplist(const vcn_lc_taps *t, const int32_t *w, vcn_lc_plist *pl) {
 
@@ -365,6 +386,15 @@ static void vcn_lc_mkplist(const vcn_lc_taps *t, const int32_t *w, vcn_lc_plist 
   for (int k = t->nrow; k < t->nt; k++)
     if (w[k]) pl->o[n] = t->off[k], pl->w[n] = (uint16_t)w[k], n++;
   pl->np = n;
+#if VCN_HAVE_NEON && !defined(__EMSCRIPTEN__)
+  pl->npos = pl->nneg = pl->nbig = 0;
+  for (int k = 0; k < n; k++) {
+    const int16_t sw = (int16_t)pl->w[k];
+    if (sw > 0 && sw <= 255) { pl->pos_o[pl->npos] = pl->o[k]; pl->pos_w[pl->npos++] = (uint8_t)sw; }
+    else if (sw < 0 && sw >= -255) { pl->neg_o[pl->nneg] = pl->o[k]; pl->neg_w[pl->nneg++] = (uint8_t)(-sw); }
+    else { pl->big_o[pl->nbig] = pl->o[k]; pl->big_w[pl->nbig++] = pl->w[k]; }
+  }
+#endif
   for (int k = 0; k < n; k++) {
     int x = (int16_t)pl->w[k];
     lev[k] = 1;
@@ -457,12 +487,117 @@ static void ng_pre_encode(const uint8_t*row,const vcn_lc_plist*pl,uint16_t bias,
   if(vcn_use_avx2())vcn_lc_pre_avx2(row,pl,bias,pre);else vcn_lc_pre_c(row,pl,bias,pre);
 }
 #define VCN_LC_PRE(r, pl, b, o) ng_pre_encode(r,pl,b,o)
-#elif VCN_HAVE_NEON
-/* the same with 16-bit multiply-adds by the whole weight (modulo 2^16, as the C form), 32 voxels per step */
+#elif VCN_HAVE_NEON && !defined(__EMSCRIPTEN__)
+/* the same with 8x8->16 multiply-adds for |w|<=255 (exact mod 2^16), 64 voxels per step */
 static void vcn_lc_pre_neon_impl(const uint8_t *row, const vcn_lc_plist *pl, uint16_t bias, uint16_t *restrict pre,unsigned needed) {
-
+  const int npos = pl->npos, nneg = pl->nneg, nbig = pl->nbig;
+  const uint16x8_t bvec = vdupq_n_u16(bias);
+  int x = 0;
+  for (; x + 64 <= VCN_LC_D; x += 64) {
+    const unsigned mask2 = (3u << (x >> 5));
+    if ((needed & mask2) == mask2) {
+      uint16x8_t a0 = bvec, a1 = bvec, a2 = bvec, a3 = bvec, a4 = bvec, a5 = bvec, a6 = bvec, a7 = bvec;
+      for (int k = 0; k < npos; k++) {
+        const uint8_t *s = row + pl->pos_o[k] + x;
+        const uint8x16_t w16 = vdupq_n_u8(pl->pos_w[k]);
+        const uint8x8_t w8 = vget_low_u8(w16);
+        const uint8x16_t v0 = vld1q_u8(s), v1 = vld1q_u8(s + 16), v2 = vld1q_u8(s + 32), v3 = vld1q_u8(s + 48);
+        a0 = vmlal_u8(a0, vget_low_u8(v0), w8); a1 = vmlal_high_u8(a1, v0, w16);
+        a2 = vmlal_u8(a2, vget_low_u8(v1), w8); a3 = vmlal_high_u8(a3, v1, w16);
+        a4 = vmlal_u8(a4, vget_low_u8(v2), w8); a5 = vmlal_high_u8(a5, v2, w16);
+        a6 = vmlal_u8(a6, vget_low_u8(v3), w8); a7 = vmlal_high_u8(a7, v3, w16);
+      }
+      for (int k = 0; k < nneg; k++) {
+        const uint8_t *s = row + pl->neg_o[k] + x;
+        const uint8x16_t w16 = vdupq_n_u8(pl->neg_w[k]);
+        const uint8x8_t w8 = vget_low_u8(w16);
+        const uint8x16_t v0 = vld1q_u8(s), v1 = vld1q_u8(s + 16), v2 = vld1q_u8(s + 32), v3 = vld1q_u8(s + 48);
+        a0 = vmlsl_u8(a0, vget_low_u8(v0), w8); a1 = vmlsl_high_u8(a1, v0, w16);
+        a2 = vmlsl_u8(a2, vget_low_u8(v1), w8); a3 = vmlsl_high_u8(a3, v1, w16);
+        a4 = vmlsl_u8(a4, vget_low_u8(v2), w8); a5 = vmlsl_high_u8(a5, v2, w16);
+        a6 = vmlsl_u8(a6, vget_low_u8(v3), w8); a7 = vmlsl_high_u8(a7, v3, w16);
+      }
+      for (int k = 0; k < nbig; k++) {
+        const uint8_t *s = row + pl->big_o[k] + x;
+        const uint16_t w = pl->big_w[k];
+        const uint8x16_t v0 = vld1q_u8(s), v1 = vld1q_u8(s + 16), v2 = vld1q_u8(s + 32), v3 = vld1q_u8(s + 48);
+        a0 = vmlaq_n_u16(a0, vmovl_u8(vget_low_u8(v0)), w); a1 = vmlaq_n_u16(a1, vmovl_high_u8(v0), w);
+        a2 = vmlaq_n_u16(a2, vmovl_u8(vget_low_u8(v1)), w); a3 = vmlaq_n_u16(a3, vmovl_high_u8(v1), w);
+        a4 = vmlaq_n_u16(a4, vmovl_u8(vget_low_u8(v2)), w); a5 = vmlaq_n_u16(a5, vmovl_high_u8(v2), w);
+        a6 = vmlaq_n_u16(a6, vmovl_u8(vget_low_u8(v3)), w); a7 = vmlaq_n_u16(a7, vmovl_high_u8(v3), w);
+      }
+      vst1q_u16(pre + x, a0); vst1q_u16(pre + x + 8, a1); vst1q_u16(pre + x + 16, a2); vst1q_u16(pre + x + 24, a3);
+      vst1q_u16(pre + x + 32, a4); vst1q_u16(pre + x + 40, a5); vst1q_u16(pre + x + 48, a6); vst1q_u16(pre + x + 56, a7);
+      continue;
+    }
+    for (int sub = 0; sub < 64; sub += 32) {
+      int xx = x + sub;
+      if (!(needed & (1u << (xx >> 5)))) { memset(pre + xx, 0, 32 * sizeof(*pre)); continue; }
+      uint16x8_t a0 = bvec, a1 = bvec, a2 = bvec, a3 = bvec;
+      for (int k = 0; k < npos; k++) {
+        const uint8_t *s = row + pl->pos_o[k] + xx;
+        const uint8x16_t w16 = vdupq_n_u8(pl->pos_w[k]);
+        const uint8x8_t w8 = vget_low_u8(w16);
+        const uint8x16_t v0 = vld1q_u8(s), v1 = vld1q_u8(s + 16);
+        a0 = vmlal_u8(a0, vget_low_u8(v0), w8); a1 = vmlal_high_u8(a1, v0, w16);
+        a2 = vmlal_u8(a2, vget_low_u8(v1), w8); a3 = vmlal_high_u8(a3, v1, w16);
+      }
+      for (int k = 0; k < nneg; k++) {
+        const uint8_t *s = row + pl->neg_o[k] + xx;
+        const uint8x16_t w16 = vdupq_n_u8(pl->neg_w[k]);
+        const uint8x8_t w8 = vget_low_u8(w16);
+        const uint8x16_t v0 = vld1q_u8(s), v1 = vld1q_u8(s + 16);
+        a0 = vmlsl_u8(a0, vget_low_u8(v0), w8); a1 = vmlsl_high_u8(a1, v0, w16);
+        a2 = vmlsl_u8(a2, vget_low_u8(v1), w8); a3 = vmlsl_high_u8(a3, v1, w16);
+      }
+      for (int k = 0; k < nbig; k++) {
+        const uint8_t *s = row + pl->big_o[k] + xx;
+        const uint16_t w = pl->big_w[k];
+        const uint8x16_t v0 = vld1q_u8(s), v1 = vld1q_u8(s + 16);
+        a0 = vmlaq_n_u16(a0, vmovl_u8(vget_low_u8(v0)), w); a1 = vmlaq_n_u16(a1, vmovl_high_u8(v0), w);
+        a2 = vmlaq_n_u16(a2, vmovl_u8(vget_low_u8(v1)), w); a3 = vmlaq_n_u16(a3, vmovl_high_u8(v1), w);
+      }
+      vst1q_u16(pre + xx, a0); vst1q_u16(pre + xx + 8, a1); vst1q_u16(pre + xx + 16, a2); vst1q_u16(pre + xx + 24, a3);
+    }
+  }
+  for (; x < VCN_LC_D; x += 32) {
+    if (!(needed & (1u << (x >> 5)))) { memset(pre + x, 0, 32 * sizeof(*pre)); continue; }
+    uint16x8_t a0 = bvec, a1 = bvec, a2 = bvec, a3 = bvec;
+    for (int k = 0; k < npos; k++) {
+      const uint8_t *s = row + pl->pos_o[k] + x;
+      const uint8x16_t w16 = vdupq_n_u8(pl->pos_w[k]);
+      const uint8x8_t w8 = vget_low_u8(w16);
+      const uint8x16_t v0 = vld1q_u8(s), v1 = vld1q_u8(s + 16);
+      a0 = vmlal_u8(a0, vget_low_u8(v0), w8); a1 = vmlal_high_u8(a1, v0, w16);
+      a2 = vmlal_u8(a2, vget_low_u8(v1), w8); a3 = vmlal_high_u8(a3, v1, w16);
+    }
+    for (int k = 0; k < nneg; k++) {
+      const uint8_t *s = row + pl->neg_o[k] + x;
+      const uint8x16_t w16 = vdupq_n_u8(pl->neg_w[k]);
+      const uint8x8_t w8 = vget_low_u8(w16);
+      const uint8x16_t v0 = vld1q_u8(s), v1 = vld1q_u8(s + 16);
+      a0 = vmlsl_u8(a0, vget_low_u8(v0), w8); a1 = vmlsl_high_u8(a1, v0, w16);
+      a2 = vmlsl_u8(a2, vget_low_u8(v1), w8); a3 = vmlsl_high_u8(a3, v1, w16);
+    }
+    for (int k = 0; k < nbig; k++) {
+      const uint8_t *s = row + pl->big_o[k] + x;
+      const uint16_t w = pl->big_w[k];
+      const uint8x16_t v0 = vld1q_u8(s), v1 = vld1q_u8(s + 16);
+      a0 = vmlaq_n_u16(a0, vmovl_u8(vget_low_u8(v0)), w); a1 = vmlaq_n_u16(a1, vmovl_high_u8(v0), w);
+      a2 = vmlaq_n_u16(a2, vmovl_u8(vget_low_u8(v1)), w); a3 = vmlaq_n_u16(a3, vmovl_high_u8(v1), w);
+    }
+    vst1q_u16(pre + x, a0); vst1q_u16(pre + x + 8, a1); vst1q_u16(pre + x + 16, a2); vst1q_u16(pre + x + 24, a3);
+  }
+}
+static void vcn_lc_pre_neon(const uint8_t *row,const vcn_lc_plist *pl,uint16_t bias,uint16_t *pre) {
+  vcn_lc_pre_neon_impl(row,pl,bias,pre,~0u);
+}
+#define VCN_LC_PRE(r, pl, b, o) vcn_lc_pre_neon(r, pl, b, o)
+#elif VCN_HAVE_NEON
+/* Keep upstream NEON/WASM SIMD128 path intact under Emscripten so SIMD128 never falls back to scalar C. */
+static void vcn_lc_pre_neon_impl(const uint8_t *row, const vcn_lc_plist *pl, uint16_t bias, uint16_t *restrict pre, unsigned needed) {
   for (int x = 0; x < VCN_LC_D; x += 32) {
-    if(!(needed & (1u<<(x>>5)))) {memset(pre+x,0,32*sizeof(*pre));continue;}
+    if (!(needed & (1u << (x >> 5)))) { memset(pre + x, 0, 32 * sizeof(*pre)); continue; }
     uint16x8_t a0 = vdupq_n_u16(bias), a1 = a0, a2 = a0, a3 = a0;
     for (int k = 0; k < pl->np; k++) {
       const uint8_t *s = row + pl->o[k] + x;
@@ -474,8 +609,8 @@ static void vcn_lc_pre_neon_impl(const uint8_t *row, const vcn_lc_plist *pl, uin
     vst1q_u16(pre + x, a0), vst1q_u16(pre + x + 8, a1), vst1q_u16(pre + x + 16, a2), vst1q_u16(pre + x + 24, a3);
   }
 }
-static void vcn_lc_pre_neon(const uint8_t *row,const vcn_lc_plist *pl,uint16_t bias,uint16_t *pre) {
-  vcn_lc_pre_neon_impl(row,pl,bias,pre,~0u);
+static void vcn_lc_pre_neon(const uint8_t *row, const vcn_lc_plist *pl, uint16_t bias, uint16_t *pre) {
+  vcn_lc_pre_neon_impl(row, pl, bias, pre, ~0u);
 }
 #define VCN_LC_PRE(r, pl, b, o) vcn_lc_pre_neon(r, pl, b, o)
 #else

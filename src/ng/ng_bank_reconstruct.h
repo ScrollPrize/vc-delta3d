@@ -132,38 +132,57 @@ static inline ng_gv ng_gv_halves(unsigned a,unsigned b){return (ng_gv){(uint16_t
 /* vcn_lc_cls_neon for two parameter sets sharing one activity pass: the bias of
  * p's classes is added to A (as VCN_LC_CLS(e,ri,p,A,...)), q's classes go to kc
  * (as VCN_LC_CLS(e,ri,q,dummy,kc)). Both need K <= 16. */
-static inline uint8x16_t ng_cls_count_neon(uint16x8_t al,uint16x8_t ah,const vcn_lc_par*p){
-    const int nk=p->K-1;int tmax=0;
-    for(int k=0;k<nk;k++)tmax=p->thr[k]>tmax?p->thr[k]:tmax;
-    if(tmax<255){
-        const uint8x16_t a8=vcombine_u8(vqmovn_u16(al),vqmovn_u16(ah));uint8x16_t c=vdupq_n_u8(0);
-        for(int k=0;k<nk;k++)c=vsubq_u8(c,vcgtq_u8(a8,vdupq_n_u8((uint8_t)p->thr[k])));
-        return c;
-    }
-    uint16x8_t cl=vdupq_n_u16(0),ch=cl;
-    for(int k=0;k<nk;k++){const uint16x8_t t=vdupq_n_u16(p->thr[k]);cl=vsubq_u16(cl,vcgtq_u16(al,t));ch=vsubq_u16(ch,vcgtq_u16(ah,t));}
-    return vcombine_u8(vmovn_u16(cl),vmovn_u16(ch));
-}
 static void ng_cls2_neon(const uint8_t*e,size_t ri,const vcn_lc_par*p,uint16_t*restrict A,const vcn_lc_par*q,uint8_t*restrict kc){
     const uint8_t*n=e+ri-VCN_LC_RP,*nn=e+ri-2*VCN_LC_RP,*u=e+ri-VCN_LC_SP,*uu=e+ri-2*VCN_LC_SP;
     uint8_t lo[16]={0},hi[16]={0};
     for(int k=0;k<p->K;k++)lo[k]=(uint8_t)p->cb[k],hi[k]=(uint8_t)((uint32_t)p->cb[k]>>8);
     const uint8x16_t tlo=vld1q_u8(lo),thi=vld1q_u8(hi);
+    const int pnk=p->K-1, qnk=q->K-1;
+    int ptmax=0, qtmax=0;
+    for(int k=0;k<pnk;k++) if(p->thr[k]>ptmax) ptmax=p->thr[k];
+    for(int k=0;k<qnk;k++) if(q->thr[k]>qtmax) qtmax=q->thr[k];
+    uint8x16_t pt8[16], qt8[16];
+    uint16x8_t pt16[16], qt16[16];
+    for(int k=0;k<pnk;k++){ pt8[k]=vdupq_n_u8((uint8_t)(p->thr[k]<255?p->thr[k]:255)); pt16[k]=vdupq_n_u16(p->thr[k]); }
+    for(int k=0;k<qnk;k++){ qt8[k]=vdupq_n_u8((uint8_t)(q->thr[k]<255?q->thr[k]:255)); qt16[k]=vdupq_n_u16(q->thr[k]); }
     for(int x=0;x<VCN_LC_D;x+=16){
         const uint8x16_t N=vld1q_u8(n+x),U=vld1q_u8(u+x),Nw=vld1q_u8(n+x-1),Ne=vld1q_u8(n+x+1),
                          Uw=vld1q_u8(u+x-1),Ue=vld1q_u8(u+x+1),Un=vld1q_u8(u+x-VCN_LC_RP),
                          Us=vld1q_u8(u+x+VCN_LC_RP),NN=vld1q_u8(nn+x),UU=vld1q_u8(uu+x);
         uint16x8_t al=vaddl_u8(vget_low_u8(N),vget_low_u8(U)),ah=vaddl_high_u8(N,U);
-        al=vaddq_u16(al,al),ah=vaddq_u16(ah,ah);
+        al=vaddq_u16(al,al);ah=vaddq_u16(ah,ah);
         al=vaddq_u16(al,vaddq_u16(vaddl_u8(vget_low_u8(Nw),vget_low_u8(Ne)),vaddl_u8(vget_low_u8(Uw),vget_low_u8(Ue))));
         ah=vaddq_u16(ah,vaddq_u16(vaddl_high_u8(Nw,Ne),vaddl_high_u8(Uw,Ue)));
         al=vaddq_u16(al,vaddq_u16(vaddl_u8(vget_low_u8(Un),vget_low_u8(Us)),vaddl_u8(vget_low_u8(NN),vget_low_u8(UU))));
         ah=vaddq_u16(ah,vaddq_u16(vaddl_high_u8(Un,Us),vaddl_high_u8(NN,UU)));
-        const uint8x16_t c=ng_cls_count_neon(al,ah,p);
+        const uint8x16_t a8=vcombine_u8(vqmovn_u16(al),vqmovn_u16(ah));
+        uint8x16_t c, cq;
+        if(ptmax<255){
+            uint8x16_t c0=vdupq_n_u8(0),c1=c0; int k=0;
+            for(;k+1<pnk;k+=2){c0=vsubq_u8(c0,vcgtq_u8(a8,pt8[k]));c1=vsubq_u8(c1,vcgtq_u8(a8,pt8[k+1]));}
+            if(k<pnk)c0=vsubq_u8(c0,vcgtq_u8(a8,pt8[k]));
+            c=vaddq_u8(c0,c1);
+        }else{
+            uint16x8_t cl0=vdupq_n_u16(0),cl1=cl0,ch0=cl0,ch1=cl0; int k=0;
+            for(;k+1<pnk;k+=2){cl0=vsubq_u16(cl0,vcgtq_u16(al,pt16[k]));ch0=vsubq_u16(ch0,vcgtq_u16(ah,pt16[k]));cl1=vsubq_u16(cl1,vcgtq_u16(al,pt16[k+1]));ch1=vsubq_u16(ch1,vcgtq_u16(ah,pt16[k+1]));}
+            if(k<pnk){cl0=vsubq_u16(cl0,vcgtq_u16(al,pt16[k]));ch0=vsubq_u16(ch0,vcgtq_u16(ah,pt16[k]));}
+            c=vcombine_u8(vmovn_u16(vaddq_u16(cl0,cl1)),vmovn_u16(vaddq_u16(ch0,ch1)));
+        }
+        if(qtmax<255){
+            uint8x16_t c0=vdupq_n_u8(0),c1=c0; int k=0;
+            for(;k+1<qnk;k+=2){c0=vsubq_u8(c0,vcgtq_u8(a8,qt8[k]));c1=vsubq_u8(c1,vcgtq_u8(a8,qt8[k+1]));}
+            if(k<qnk)c0=vsubq_u8(c0,vcgtq_u8(a8,qt8[k]));
+            cq=vaddq_u8(c0,c1);
+        }else{
+            uint16x8_t cl0=vdupq_n_u16(0),cl1=cl0,ch0=cl0,ch1=cl0; int k=0;
+            for(;k+1<qnk;k+=2){cl0=vsubq_u16(cl0,vcgtq_u16(al,qt16[k]));ch0=vsubq_u16(ch0,vcgtq_u16(ah,qt16[k]));cl1=vsubq_u16(cl1,vcgtq_u16(al,qt16[k+1]));ch1=vsubq_u16(ch1,vcgtq_u16(ah,qt16[k+1]));}
+            if(k<qnk){cl0=vsubq_u16(cl0,vcgtq_u16(al,qt16[k]));ch0=vsubq_u16(ch0,vcgtq_u16(ah,qt16[k]));}
+            cq=vcombine_u8(vmovn_u16(vaddq_u16(cl0,cl1)),vmovn_u16(vaddq_u16(ch0,ch1)));
+        }
         const uint8x16_t bl=vqtbl1q_u8(tlo,c),bh=vqtbl1q_u8(thi,c);
         vst1q_u16(A+x,vaddq_u16(vld1q_u16(A+x),vreinterpretq_u16_u8(vzip1q_u8(bl,bh))));
         vst1q_u16(A+x+8,vaddq_u16(vld1q_u16(A+x+8),vreinterpretq_u16_u8(vzip2q_u8(bl,bh))));
-        vst1q_u8(kc+x,ng_cls_count_neon(al,ah,q));
+        vst1q_u8(kc+x,cq);
     }
 }
 /* NEON form of the compact layout of ng_bank_prepare_avx2_impl for 4³
@@ -418,7 +437,17 @@ static void ng_entropy_bank_row(uint8_t*c,const uint8_t*b,unsigned K){
 #if VCN_HAVE_AVX2
     if(vcn_use_avx2()){ng_entropy_bank_row_avx2(c,b,K);return;}
 #endif
-    for(int x=0;x<VCN_LC_D;x++)c[x]+=K*b[x/ng_choice_edge];
+    const unsigned edge=ng_choice_edge;
+    if(edge==4){
+        const int nb=VCN_LC_D>>2;
+        for(int bx=0;bx<nb;bx++){
+            const uint8_t off=(uint8_t)(K*b[bx]);
+            uint8_t*d=c+4*bx;
+            d[0]+=off; d[1]+=off; d[2]+=off; d[3]+=off;
+        }
+        return;
+    }
+    for(int x=0;x<VCN_LC_D;x++)c[x]+=(uint8_t)(K*b[x/edge]);
 }
 /* Output of one independent row wave; no entropy-routing callbacks. */
 typedef struct {
@@ -534,10 +563,46 @@ __attribute__((target("avx2"))) static void ng_bank_compact_blocks_avx2(int widt
     else ng_bank_compact_blocks_avx2_impl(width,cols,NULL,NULL,prev,result,0,block_w);
 }
 #endif
+#if VCN_HAVE_NEON && !defined(__EMSCRIPTEN__)
+static void ng_multi_class_merge_neon(const uint8_t*e,size_t ri,const uint32_t*table,const uint8_t*segment,unsigned count,
+    const uint16_t*q,size_t stride,uint16_t*restrict pre,uint8_t*restrict entropy_class){
+    if(ng_choice_edge!=4){ng_multi_class_merge_c(e,ri,table,segment,count,q,stride,pre,entropy_class);return;}
+    _Alignas(32) uint16_t activity[VCN_LC_D];
+    vcn_lc_apre(e,ri,activity);
+    const int nb=VCN_LC_D>>2;
+    for(int bx=0;bx<nb;bx++){
+        const unsigned k=segment[bx];
+        const uint32_t*restrict tab=table+(size_t)k*VCN_LC_AMAX;
+        const int x=bx<<2;
+        const uint32_t v0=tab[activity[x+0]];
+        const uint32_t v1=tab[activity[x+1]];
+        const uint32_t v2=tab[activity[x+2]];
+        const uint32_t v3=tab[activity[x+3]];
+        entropy_class[x+0]=(uint8_t)(v0>>16);
+        entropy_class[x+1]=(uint8_t)(v1>>16);
+        entropy_class[x+2]=(uint8_t)(v2>>16);
+        entropy_class[x+3]=(uint8_t)(v3>>16);
+        if(k<count){
+            const uint16_t*restrict qk=q+(size_t)k*stride+x;
+            pre[x+0]=(uint16_t)(v0+qk[0]);
+            pre[x+1]=(uint16_t)(v1+qk[1]);
+            pre[x+2]=(uint16_t)(v2+qk[2]);
+            pre[x+3]=(uint16_t)(v3+qk[3]);
+        }else{
+            pre[x+0]=(uint16_t)v0;
+            pre[x+1]=(uint16_t)v1;
+            pre[x+2]=(uint16_t)v2;
+            pre[x+3]=(uint16_t)v3;
+        }
+    }
+}
+#endif
 static void ng_multi_class_merge(const uint8_t*e,size_t ri,const uint32_t*table,const uint8_t*segment,unsigned count,
     const uint16_t*q,size_t stride,uint16_t*restrict pre,uint8_t*restrict entropy_class){
 #if VCN_HAVE_AVX2
     if(vcn_use_avx2()){ng_multi_class_merge_avx2(e,ri,table,segment,count,q,stride,pre,entropy_class);return;}
+#elif VCN_HAVE_NEON && !defined(__EMSCRIPTEN__)
+    ng_multi_class_merge_neon(e,ri,table,segment,count,q,stride,pre,entropy_class);return;
 #endif
     ng_multi_class_merge_c(e,ri,table,segment,count,q,stride,pre,entropy_class);
 }
