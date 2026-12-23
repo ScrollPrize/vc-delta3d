@@ -24,6 +24,7 @@ containers, and shapes not divisible by 32 fall back to D3D1.
 from __future__ import annotations
 
 import asyncio
+import sys
 import warnings
 from dataclasses import dataclass
 from math import prod
@@ -88,6 +89,10 @@ class Delta3DCodec(BytesBytesCodec):
         native = dtype.to_native_dtype()
         if native.newbyteorder("=") not in _DTYPES:
             raise ValueError(f"vc-delta3d supports uint8, uint16, int8 and int16, not {native}")
+        if native.itemsize > 1 and (
+            native.byteorder == ">" or (native.byteorder == "=" and sys.byteorder == "big")
+        ):
+            raise ValueError(f"vc-delta3d requires little-endian 16-bit elements, got {native}")
         if native.kind == "i" and self.quant > 1:
             raise ValueError("quantization is defined for unsigned data only; signed data needs quant=1")
         ndim = 3 if self.channel_axis is None else 4

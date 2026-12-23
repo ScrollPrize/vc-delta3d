@@ -16,9 +16,10 @@ static inline uint32_t vc_get(vc_reader*r,unsigned n){
 }
 static inline uint64_t vc_varget(vc_reader*r,uint64_t limit){
     uint64_t n=0;
-    for(unsigned shift=0;shift<64&&(limit>>shift);shift+=7){
+    for(unsigned shift=0;shift<64;shift+=7){
+        if(shift&&!(limit>>shift))break;
         unsigned v=vc_get(r,1),low=v&127;
-        if(!r->ok||low>(limit>>shift))break;
+        if(!r->ok||low>((limit-n)>>shift))break;
         n|=(uint64_t)low<<shift;
         if(!(v&128))return n;
     }
