@@ -101,9 +101,8 @@ __attribute__((target("avx2"))) static void vcn_lc_tr_v(int nl, const uint8_t (*
 }
 #endif
 #if VCN_HAVE_NEON
-/* NEON forms of the decoder's kernels (the same integers as the C forms). The symbols: 32 per step as eight
-   vectors of four states; table loads one lane at a time; the lanes that need a word read theirs in order
-   (lane l takes word popcount(mask & ((1 << l) - 1)), by a byte table lookup) */
+#if defined(__EMSCRIPTEN__)
+/* Keep upstream SIMD128 path intact under Emscripten so WASM never falls back to GPR scalar. */
 static const uint8_t vcn_lc_perm4[16][16] = {
     {0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3},   {0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3},
     {0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3},   {0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 0, 1, 2, 3},
@@ -139,7 +138,7 @@ static void vcn_lc_syms_neon(int n, const uint8_t *restrict cl, vcn_lc_dec *D, u
       uint32x4_t s2 = vmlaq_u32(vshrq_n_u32(en, 20), vaddq_u32(vandq_u32(vshrq_n_u32(en, 8), kF), k1), vshlq_u32(S[h], ntb));
       const uint32x4_t m = vcltq_u32(s2, kL);
       const unsigned bits = vaddvq_u32(vandq_u32(m, kbit));
-      if (end - p >= 8) { /* no branch on the mask: an empty mask reads nothing */
+      if (end - p >= 8) {
         const uint32x4_t w = vmovl_u16(vreinterpret_u16_u8(vld1_u8(p)));
         const uint32x4_t wv = vreinterpretq_u32_u8(vqtbl1q_u8(vreinterpretq_u8_u32(w), vld1q_u8(vcn_lc_perm4[bits])));
         s2 = vbslq_u32(m, vorrq_u32(vshlq_n_u32(s2, 16), wv), s2);
@@ -162,6 +161,63 @@ static void vcn_lc_syms_neon(int n, const uint8_t *restrict cl, vcn_lc_dec *D, u
   for (int h = 0; h < 8; h++) vst1q_u32(D->S + 4 * h, S[h]);
   D->p = p, D->over = over;
 }
+#else
+/* AArch64 / NEON entropy decode: 8-lane GPR rANS loop for the standard tb==12
+   frames eliminates NEON<->GPR lane-transfer stalls; scalar tail handles short
+   buffers, non-multiple-of-32 counts, and other table bit widths. */
+static void vcn_lc_syms_neon(int n, const uint8_t *restrict cl, vcn_lc_dec *D, uint8_t *restrict sym) {
+  const int tb = D->tb;
+  const uint32_t *restrict T = D->T;
+  const uint8_t *p = D->p, *end = D->end;
+  size_t over = D->over;
+  uint32_t *restrict DS = D->S;
+  if (tb == 12) {
+    uint32_t S[32];
+    memcpy(S, DS, sizeof(S));
+    int i = 0;
+    for (; i + 32 <= n && end - p >= 64; i += 32) {
+      const uint8_t *restrict c = cl + i;
+      uint8_t *restrict o = sym + i;
+      for (int b = 0; b < 32; b += 8) {
+        const uint32_t e0 = T[((uint32_t)c[b + 0] << 12) | (S[b + 0] & 0xFFFu)];
+        const uint32_t e1 = T[((uint32_t)c[b + 1] << 12) | (S[b + 1] & 0xFFFu)];
+        const uint32_t e2 = T[((uint32_t)c[b + 2] << 12) | (S[b + 2] & 0xFFFu)];
+        const uint32_t e3 = T[((uint32_t)c[b + 3] << 12) | (S[b + 3] & 0xFFFu)];
+        const uint32_t e4 = T[((uint32_t)c[b + 4] << 12) | (S[b + 4] & 0xFFFu)];
+        const uint32_t e5 = T[((uint32_t)c[b + 5] << 12) | (S[b + 5] & 0xFFFu)];
+        const uint32_t e6 = T[((uint32_t)c[b + 6] << 12) | (S[b + 6] & 0xFFFu)];
+        const uint32_t e7 = T[((uint32_t)c[b + 7] << 12) | (S[b + 7] & 0xFFFu)];
+        uint32_t s0 = (((e0 >> 8) & 0xFFFu) + 1u) * (S[b + 0] >> 12) + (e0 >> 20);
+        uint32_t s1 = (((e1 >> 8) & 0xFFFu) + 1u) * (S[b + 1] >> 12) + (e1 >> 20);
+        uint32_t s2 = (((e2 >> 8) & 0xFFFu) + 1u) * (S[b + 2] >> 12) + (e2 >> 20);
+        uint32_t s3 = (((e3 >> 8) & 0xFFFu) + 1u) * (S[b + 3] >> 12) + (e3 >> 20);
+        uint32_t s4 = (((e4 >> 8) & 0xFFFu) + 1u) * (S[b + 4] >> 12) + (e4 >> 20);
+        uint32_t s5 = (((e5 >> 8) & 0xFFFu) + 1u) * (S[b + 5] >> 12) + (e5 >> 20);
+        uint32_t s6 = (((e6 >> 8) & 0xFFFu) + 1u) * (S[b + 6] >> 12) + (e6 >> 20);
+        uint32_t s7 = (((e7 >> 8) & 0xFFFu) + 1u) * (S[b + 7] >> 12) + (e7 >> 20);
+        uint32_t w; int m;
+        w = vcn_rd16(p); m = (s0 < VCN_LC_RL); s0 = m ? ((s0 << 16) | w) : s0; p += (size_t)m << 1;
+        w = vcn_rd16(p); m = (s1 < VCN_LC_RL); s1 = m ? ((s1 << 16) | w) : s1; p += (size_t)m << 1;
+        w = vcn_rd16(p); m = (s2 < VCN_LC_RL); s2 = m ? ((s2 << 16) | w) : s2; p += (size_t)m << 1;
+        w = vcn_rd16(p); m = (s3 < VCN_LC_RL); s3 = m ? ((s3 << 16) | w) : s3; p += (size_t)m << 1;
+        w = vcn_rd16(p); m = (s4 < VCN_LC_RL); s4 = m ? ((s4 << 16) | w) : s4; p += (size_t)m << 1;
+        w = vcn_rd16(p); m = (s5 < VCN_LC_RL); s5 = m ? ((s5 << 16) | w) : s5; p += (size_t)m << 1;
+        w = vcn_rd16(p); m = (s6 < VCN_LC_RL); s6 = m ? ((s6 << 16) | w) : s6; p += (size_t)m << 1;
+        w = vcn_rd16(p); m = (s7 < VCN_LC_RL); s7 = m ? ((s7 << 16) | w) : s7; p += (size_t)m << 1;
+        S[b + 0] = s0; S[b + 1] = s1; S[b + 2] = s2; S[b + 3] = s3;
+        S[b + 4] = s4; S[b + 5] = s5; S[b + 6] = s6; S[b + 7] = s7;
+        o[b + 0] = (uint8_t)e0; o[b + 1] = (uint8_t)e1; o[b + 2] = (uint8_t)e2; o[b + 3] = (uint8_t)e3;
+        o[b + 4] = (uint8_t)e4; o[b + 5] = (uint8_t)e5; o[b + 6] = (uint8_t)e6; o[b + 7] = (uint8_t)e7;
+      }
+    }
+    memcpy(DS, S, sizeof(S));
+    D->p = p; D->over = over;
+    for (; i < n; i++) sym[i] = vcn_lc_sym_one(D, cl[i], (unsigned)i & (VCN_LC_NS - 1));
+    return;
+  }
+  vcn_lc_syms_c(n, cl, D, sym);
+}
+#endif
 /* rebuild, 8 lanes per vector: NH vectors (2 when the group has at most 16 rows, else 4) */
 /* transposes between the group's rows and its lanes, 8 x 8 blocks of uint16 and 16 x 16 blocks of bytes:
    element pairs, then groups of 2, 4 (and 8) elements */
