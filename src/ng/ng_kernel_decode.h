@@ -128,6 +128,10 @@ static void vcn_lc_syms_neon(int n, const uint8_t *restrict cl, vcn_lc_dec *D, u
     const uint8x16_t ca = vld1q_u8(cl + i), cb = vld1q_u8(cl + i + 16);
     const uint16x8_t cw[4] = {vmovl_u8(vget_low_u8(ca)), vmovl_high_u8(ca), vmovl_u8(vget_low_u8(cb)), vmovl_high_u8(cb)};
     uint16x4_t y[8];
+#if defined(__clang__) && defined(__aarch64__) && !defined(__OPTIMIZE_SIZE__)
+    /* The eight groups use fixed low/high class halves when unrolled. */
+#pragma clang loop unroll(full)
+#endif
     for (int h = 0; h < 8; h++) {
       const uint32x4_t cv = (h & 1) ? vmovl_high_u16(cw[h >> 1]) : vmovl_u16(vget_low_u16(cw[h >> 1]));
       const uint32x4_t ix = vaddq_u32(vshlq_u32(cv, ptb), vandq_u32(S[h], kM));
