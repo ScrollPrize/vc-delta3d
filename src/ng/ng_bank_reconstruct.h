@@ -149,6 +149,32 @@ static void ng_cls2_neon(const uint8_t*e,size_t ri,const vcn_lc_par*p,uint16_t*r
     uint8_t lo[16]={0},hi[16]={0};
     for(int k=0;k<p->K;k++)lo[k]=(uint8_t)p->cb[k],hi[k]=(uint8_t)((uint32_t)p->cb[k]>>8);
     const uint8x16_t tlo=vld1q_u8(lo),thi=vld1q_u8(hi);
+#if defined(__aarch64__) && !defined(__wasm_simd128__)
+    /* lut[a] counts thresholds strictly below a. Once it reaches K-1
+     * no larger activity can change the class, including repeated or
+     * unordered thresholds. TBX supplies that final class out of range.
+     * Nonnegative byte sums can saturate early for these small tables. */
+    if(p->lut[32]==p->K-1 && q->lut[64]==q->K-1){
+        const uint8x16x2_t pt=vld1q_u8_x2(p->lut);
+        const uint8x16x4_t qt=vld1q_u8_x4(q->lut);
+        const uint8x16_t plast=vdupq_n_u8((uint8_t)(p->K-1)),qlast=vdupq_n_u8((uint8_t)(q->K-1));
+        for(int x=0;x<VCN_LC_D;x+=16){
+            const uint8x16_t nu=vqaddq_u8(vld1q_u8(n+x),vld1q_u8(u+x));
+            const uint8x16_t ns=vqaddq_u8(vld1q_u8(n+x-1),vld1q_u8(n+x+1));
+            const uint8x16_t us=vqaddq_u8(vld1q_u8(u+x-1),vld1q_u8(u+x+1));
+            const uint8x16_t ud=vqaddq_u8(vld1q_u8(u+x-VCN_LC_RP),vld1q_u8(u+x+VCN_LC_RP));
+            const uint8x16_t far=vqaddq_u8(vld1q_u8(nn+x),vld1q_u8(uu+x));
+            const uint8x16_t side=vqaddq_u8(vqaddq_u8(ns,us),vqaddq_u8(ud,far));
+            const uint8x16_t a8=vqaddq_u8(vqaddq_u8(nu,nu),side);
+            const uint8x16_t c=vqtbx2q_u8(plast,pt,a8);
+            const uint8x16_t bl=vqtbl1q_u8(tlo,c),bh=vqtbl1q_u8(thi,c);
+            vst1q_u16(A+x,vaddq_u16(vld1q_u16(A+x),vreinterpretq_u16_u8(vzip1q_u8(bl,bh))));
+            vst1q_u16(A+x+8,vaddq_u16(vld1q_u16(A+x+8),vreinterpretq_u16_u8(vzip2q_u8(bl,bh))));
+            vst1q_u8(kc+x,vqtbx4q_u8(qlast,qt,a8));
+        }
+        return;
+    }
+#endif
     for(int x=0;x<VCN_LC_D;x+=16){
         const uint8x16_t N=vld1q_u8(n+x),U=vld1q_u8(u+x),Nw=vld1q_u8(n+x-1),Ne=vld1q_u8(n+x+1),
                          Uw=vld1q_u8(u+x-1),Ue=vld1q_u8(u+x+1),Un=vld1q_u8(u+x-VCN_LC_RP),
