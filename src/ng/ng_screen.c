@@ -26,12 +26,34 @@ size_t vc_ng_zero_scan(const uint8_t *src, unsigned d, uint8_t *empty)
 
 void vc_ng_zero_mask(unsigned d, const uint8_t *empty, uint8_t *mask)
 {
-    const unsigned e=4, nb=d/4;
-    for (unsigned z = 0; z < d; ++z)
-        for (unsigned y = 0; y < d; ++y)
-            for (unsigned x = 0; x < d; x += e)
-                memset(mask + ((size_t)z * d + y) * d + x,
-                       !empty[((size_t)(z / e) * nb + y / e) * nb + x / e], e);
+    const unsigned e = 4, nb = d / 4;
+    uint8_t row_buf[256];
+    uint8_t *row = d <= sizeof(row_buf) ? row_buf : (uint8_t *)malloc(d);
+    if (!row) {
+        for (unsigned z = 0; z < d; ++z)
+            for (unsigned y = 0; y < d; ++y)
+                for (unsigned x = 0; x < d; x += e)
+                    memset(mask + ((size_t)z * d + y) * d + x,
+                           !empty[((size_t)(z / e) * nb + y / e) * nb + x / e], e);
+        return;
+    }
+    for (unsigned bz = 0; bz < nb; ++bz) {
+        for (unsigned by = 0; by < nb; ++by) {
+            const uint8_t *erow = empty + ((size_t)bz * nb + by) * nb;
+            for (unsigned bx = 0; bx < nb; ++bx) {
+                uint32_t v = erow[bx] ? 0u : 0x01010101u;
+                memcpy(row + (size_t)bx * 4, &v, 4);
+            }
+            for (unsigned dz = 0; dz < e; ++dz) {
+                uint8_t *dst = mask + ((size_t)(bz * e + dz) * d + by * e) * d;
+                memcpy(dst, row, d);
+                memcpy(dst + d, row, d);
+                memcpy(dst + (size_t)2 * d, row, d);
+                memcpy(dst + (size_t)3 * d, row, d);
+            }
+        }
+    }
+    if (row != row_buf) free(row);
 }
 
 static unsigned clamp_origin(int value, unsigned d)

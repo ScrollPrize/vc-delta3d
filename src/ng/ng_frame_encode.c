@@ -107,16 +107,23 @@ int vc_ng_frame_encode_shape(unsigned x,unsigned y,unsigned z,unsigned edge,unsi
         for(unsigned i=0;i<K-1;++i)if(!vc_buffer_put(&params,thresholds[i],2))goto done;
         for(unsigned i=K-1;i<K*banks-1;++i)if(!vc_buffer_put(&params,0,2))goto done;
         for(unsigned i=0;i<K*banks;++i)if(!vc_buffer_put(&params,0,2))goto done;
-        cls=malloc(volume);entropy=malloc(3*volume+131072);if(!cls||!entropy)goto done;
-        for(unsigned iz=0;iz<z;++iz)for(unsigned iy=0;iy<y;++iy) {
-            size_t b=((size_t)(iz/edge)*(y/edge)+iy/edge)*(x/edge);
-            for(unsigned ix=0;ix<x;ix+=edge,++b) {
-                unsigned bank=K*menu[selectors[b]].entropy;size_t i=((size_t)iz*y+iy)*x+ix;
-                for(unsigned j=0;j<edge;++j) { if(classes[i+j]>=K)goto done;cls[i+j]=(uint8_t)(classes[i+j]+bank); }
+        entropy=malloc(3*volume+131072);if(!entropy)goto done;
+        const uint8_t *wave_cls=classes;
+        if(banks==1) {
+            for(size_t i=0;i<volume;++i) if(classes[i]>=K) goto done;
+        } else {
+            cls=malloc(volume);if(!cls)goto done;
+            for(unsigned iz=0;iz<z;++iz)for(unsigned iy=0;iy<y;++iy) {
+                size_t b=((size_t)(iz/edge)*(y/edge)+iy/edge)*(x/edge);
+                for(unsigned ix=0;ix<x;ix+=edge,++b) {
+                    unsigned bank=K*menu[selectors[b]].entropy;size_t i=((size_t)iz*y+iy)*x+ix;
+                    for(unsigned j=0;j<edge;++j) { if(classes[i+j]>=K)goto done;cls[i+j]=(uint8_t)(classes[i+j]+bank); }
+                }
             }
+            wave_cls=cls;
         }
         ng_geometry previous=ng_current_geometry;ng_current_geometry=(ng_geometry){(int)x,(int)y,(int)z};
-        int rc=ng_wave_encode(params.data,params.size,symbols,cls,entropy,3*volume+131072,&payload_size);
+        int rc=ng_wave_encode(params.data,params.size,symbols,wave_cls,entropy,3*volume+131072,&payload_size);
         ng_current_geometry=previous;
         if(rc || ng_entropy_header_size(entropy,payload_size,&entropy_header) || entropy_header>payload_size ||
            !vc_buffer_append(&header,entropy,entropy_header))goto done;

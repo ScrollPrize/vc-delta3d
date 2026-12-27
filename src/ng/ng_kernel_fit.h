@@ -31,20 +31,46 @@ static int vcn_solve(double *A, double *b, int n) { /* Cholesky; A n x n SPD, so
 static void vcn_lc_norm(const uint32_t *cnt, uint16_t *freq, int tb) {
   const uint32_t M = 1u << tb;
   uint64_t tot = 0;
-  unsigned maxs = 0;
-  for (int s = 0; s < 256; s++) { tot += cnt[s]; if (cnt[s] > cnt[maxs]) maxs = s; }
+  unsigned maxs = 0, nnz = 0;
+  uint8_t nz[256];
+  for (int s = 0; s < 256; s++) {
+    uint32_t c = cnt[s];
+    if (c) {
+      tot += c;
+      nz[nnz++] = (uint8_t)s;
+      if (c > cnt[maxs]) maxs = (unsigned)s;
+    }
+  }
   memset(freq, 0, 512);
   if (!tot) { freq[0] = (uint16_t)M; return; }
   int32_t sum = 0;
-  for (int s = 0; s < 256; s++)
-    if (cnt[s]) {
-      uint32_t f = (uint32_t)(((uint64_t)cnt[s] * M + tot / 2) / tot);
-      freq[s] = (uint16_t)(f < 1 ? 1 : f), sum += freq[s];
+  const uint64_t half = tot >> 1;
+#if defined(__SIZEOF_INT128__)
+  if (tot >= 2 && tot < (1ull << 40)) {
+    const uint64_t inv = (uint64_t)(((__uint128_t)1 << 64) / tot);
+    for (unsigned idx = 0; idx < nnz; idx++) {
+      unsigned s = nz[idx];
+      uint64_t num = (uint64_t)cnt[s] * M + half;
+      uint64_t q = (uint64_t)(((__uint128_t)num * inv) >> 64);
+      if (num - q * tot >= tot) q++;
+      uint16_t fq = (uint16_t)(q < 1 ? 1 : q);
+      freq[s] = fq;
+      sum += fq;
     }
+  } else
+#endif
+  for (unsigned idx = 0; idx < nnz; idx++) {
+    unsigned s = nz[idx];
+    uint32_t f = (uint32_t)(((uint64_t)cnt[s] * M + half) / tot);
+    freq[s] = (uint16_t)(f < 1 ? 1 : f), sum += freq[s];
+  }
   while (sum != (int32_t)M) {
     if (sum < (int32_t)M) { freq[maxs] += (uint16_t)(M - sum); sum = M; break; }
     unsigned best = maxs;
-    for (int s = 0; s < 256; s++) if (freq[s] > freq[best]) best = s;
+    for (unsigned idx = 0; idx < nnz; idx++) {
+      unsigned s = nz[idx];
+      if (freq[s] > freq[best]) best = s;
+    }
     int32_t d = sum - (int32_t)M, room = freq[best] - 1, t = d < room ? d : room;
     if (t < 1) return; /* cannot happen with <= 256 symbols and M >= 1024 */
     freq[best] = (uint16_t)(freq[best] - t), sum -= t;
@@ -134,17 +160,79 @@ __attribute__((target("avx2"))) static int ng_gram_sum256(__m256i v){
   __m128i h=_mm_add_epi32(_mm256_castsi256_si128(v),_mm256_extracti128_si256(v,1));
   h=_mm_add_epi32(h,_mm_shuffle_epi32(h,0x4e));return _mm_cvtsi128_si32(_mm_add_epi32(h,_mm_shuffle_epi32(h,0xb1)));
 }
-#define NG_GATTR __attribute__((target("avx2")))
-#define NG_GNAME vcn_lc_gram_avx2
-#define NG_GROWS 2
-#define NG_GV __m256i
-#define NG_GZERO _mm256_setzero_si256
-#define NG_GSTEP 16
-#define NG_GLOAD _mm256_loadu_si256
-#define NG_GADD _mm256_add_epi32
-#define NG_GMADD _mm256_madd_epi16
-#define NG_GSUM ng_gram_sum256
-#include "ng_gram_vector.h"
+/* 3x4 register-blocked AVX2 Gram kernel: 12 accumulators + 3 A rows + 1 streamed B row = 16 YMM regs,
+ * cutting B loads and loop overhead by 33% with zero spills. Exact same int32/int64 sums. */
+__attribute__((target("avx2"))) static void vcn_lc_gram_avx2(const int16_t *F, int ncp, int64_t *G) {
+  int a0 = 0;
+  for (; a0 + 2 < ncp; a0 += 3) {
+    const int16_t *fa0 = F + (size_t)(a0 + 0) * VCN_LC_SBP;
+    const int16_t *fa1 = F + (size_t)(a0 + 1) * VCN_LC_SBP;
+    const int16_t *fa2 = F + (size_t)(a0 + 2) * VCN_LC_SBP;
+    for (int k0 = 0; k0 <= a0 + 2; k0 += 4) {
+      __m256i acc00 = _mm256_setzero_si256(), acc01 = _mm256_setzero_si256(), acc02 = _mm256_setzero_si256(), acc03 = _mm256_setzero_si256();
+      __m256i acc10 = _mm256_setzero_si256(), acc11 = _mm256_setzero_si256(), acc12 = _mm256_setzero_si256(), acc13 = _mm256_setzero_si256();
+      __m256i acc20 = _mm256_setzero_si256(), acc21 = _mm256_setzero_si256(), acc22 = _mm256_setzero_si256(), acc23 = _mm256_setzero_si256();
+      const int16_t *fk0 = F + (size_t)(k0 + 0) * VCN_LC_SBP;
+      const int16_t *fk1 = F + (size_t)(k0 + 1) * VCN_LC_SBP;
+      const int16_t *fk2 = F + (size_t)(k0 + 2) * VCN_LC_SBP;
+      const int16_t *fk3 = F + (size_t)(k0 + 3) * VCN_LC_SBP;
+      for (int v = 0; v < VCN_LC_SB; v += 16) {
+        __m256i av0 = _mm256_loadu_si256((const __m256i *)(fa0 + v));
+        __m256i av1 = _mm256_loadu_si256((const __m256i *)(fa1 + v));
+        __m256i av2 = _mm256_loadu_si256((const __m256i *)(fa2 + v));
+        __m256i bv = _mm256_loadu_si256((const __m256i *)(fk0 + v));
+        acc00 = _mm256_add_epi32(acc00, _mm256_madd_epi16(av0, bv));
+        acc10 = _mm256_add_epi32(acc10, _mm256_madd_epi16(av1, bv));
+        acc20 = _mm256_add_epi32(acc20, _mm256_madd_epi16(av2, bv));
+        bv = _mm256_loadu_si256((const __m256i *)(fk1 + v));
+        acc01 = _mm256_add_epi32(acc01, _mm256_madd_epi16(av0, bv));
+        acc11 = _mm256_add_epi32(acc11, _mm256_madd_epi16(av1, bv));
+        acc21 = _mm256_add_epi32(acc21, _mm256_madd_epi16(av2, bv));
+        bv = _mm256_loadu_si256((const __m256i *)(fk2 + v));
+        acc02 = _mm256_add_epi32(acc02, _mm256_madd_epi16(av0, bv));
+        acc12 = _mm256_add_epi32(acc12, _mm256_madd_epi16(av1, bv));
+        acc22 = _mm256_add_epi32(acc22, _mm256_madd_epi16(av2, bv));
+        bv = _mm256_loadu_si256((const __m256i *)(fk3 + v));
+        acc03 = _mm256_add_epi32(acc03, _mm256_madd_epi16(av0, bv));
+        acc13 = _mm256_add_epi32(acc13, _mm256_madd_epi16(av1, bv));
+        acc23 = _mm256_add_epi32(acc23, _mm256_madd_epi16(av2, bv));
+      }
+      G[(size_t)(a0 + 0) * ncp + k0 + 0] += ng_gram_sum256(acc00);
+      G[(size_t)(a0 + 0) * ncp + k0 + 1] += ng_gram_sum256(acc01);
+      G[(size_t)(a0 + 0) * ncp + k0 + 2] += ng_gram_sum256(acc02);
+      G[(size_t)(a0 + 0) * ncp + k0 + 3] += ng_gram_sum256(acc03);
+      G[(size_t)(a0 + 1) * ncp + k0 + 0] += ng_gram_sum256(acc10);
+      G[(size_t)(a0 + 1) * ncp + k0 + 1] += ng_gram_sum256(acc11);
+      G[(size_t)(a0 + 1) * ncp + k0 + 2] += ng_gram_sum256(acc12);
+      G[(size_t)(a0 + 1) * ncp + k0 + 3] += ng_gram_sum256(acc13);
+      G[(size_t)(a0 + 2) * ncp + k0 + 0] += ng_gram_sum256(acc20);
+      G[(size_t)(a0 + 2) * ncp + k0 + 1] += ng_gram_sum256(acc21);
+      G[(size_t)(a0 + 2) * ncp + k0 + 2] += ng_gram_sum256(acc22);
+      G[(size_t)(a0 + 2) * ncp + k0 + 3] += ng_gram_sum256(acc23);
+    }
+  }
+  for (; a0 < ncp; a0++) {
+    const int16_t *fa0 = F + (size_t)a0 * VCN_LC_SBP;
+    for (int k0 = 0; k0 <= a0; k0 += 4) {
+      __m256i acc0 = _mm256_setzero_si256(), acc1 = _mm256_setzero_si256(), acc2 = _mm256_setzero_si256(), acc3 = _mm256_setzero_si256();
+      const int16_t *fk0 = F + (size_t)(k0 + 0) * VCN_LC_SBP;
+      const int16_t *fk1 = F + (size_t)(k0 + 1) * VCN_LC_SBP;
+      const int16_t *fk2 = F + (size_t)(k0 + 2) * VCN_LC_SBP;
+      const int16_t *fk3 = F + (size_t)(k0 + 3) * VCN_LC_SBP;
+      for (int v = 0; v < VCN_LC_SB; v += 16) {
+        __m256i av0 = _mm256_loadu_si256((const __m256i *)(fa0 + v));
+        acc0 = _mm256_add_epi32(acc0, _mm256_madd_epi16(av0, _mm256_loadu_si256((const __m256i *)(fk0 + v))));
+        acc1 = _mm256_add_epi32(acc1, _mm256_madd_epi16(av0, _mm256_loadu_si256((const __m256i *)(fk1 + v))));
+        acc2 = _mm256_add_epi32(acc2, _mm256_madd_epi16(av0, _mm256_loadu_si256((const __m256i *)(fk2 + v))));
+        acc3 = _mm256_add_epi32(acc3, _mm256_madd_epi16(av0, _mm256_loadu_si256((const __m256i *)(fk3 + v))));
+      }
+      G[(size_t)a0 * ncp + k0 + 0] += ng_gram_sum256(acc0);
+      G[(size_t)a0 * ncp + k0 + 1] += ng_gram_sum256(acc1);
+      G[(size_t)a0 * ncp + k0 + 2] += ng_gram_sum256(acc2);
+      G[(size_t)a0 * ncp + k0 + 3] += ng_gram_sum256(acc3);
+    }
+  }
+}
 #define NG_GATTR __attribute__((target("avx512f,avx512bw")))
 #define NG_GNAME ng_gram_wide
 #define NG_GROWS 4
@@ -250,11 +338,67 @@ static void vcn_lc_quantize(const double *C0, const double *cb, int32_t *q, int 
       vcn_lc_qopt(C0, cb, q, nt);
 }
 static int vcn_lc_fit(const uint8_t *b, const vcn_lc_taps *t, int zlo, int zhi, int stride, int slice_only, int nsel, int32_t *wq, int32_t *bias, const uint8_t *feature, const uint8_t *sample_mask,ng_fit_session*session) {
-  uint64_t sample_counts[3];
-  uint8_t* selected_samples=ng_fit_nonzero_sample_mask(sample_mask,
-      VCN_LC_D,VCN_LC_Y,VCN_LC_Z,VCN_LC_XP,zlo,zhi,stride,
-      sample_counts);
-  if(selected_samples){sample_mask=selected_samples;stride=1;}
+  /* When sample_mask is provided with stride > 1, collect compact (pad_pos, raw_pos)
+   * pairs for the exact stratified rank selection instead of allocating and scanning
+   * a 2 MB full-volume mask. */
+  size_t *sel_pad = NULL, *sel_raw = NULL;
+  size_t sel_count = 0;
+  int use_compact_sel = 0;
+  if (sample_mask && stride > 1) {
+    uint64_t budget = 0, eligible = 0;
+    const uint64_t total_voxels = (uint64_t)(zhi - zlo) * VCN_LC_Y * (VCN_LC_D - VCN_LC_XP);
+    for (int z = zlo; z < zhi; z++) {
+      for (int y = 0; y < VCN_LC_Y; y++) {
+        int start = VCN_LC_XP + (int)ng_fit_sample_phase((unsigned)y, (unsigned)z, (unsigned)stride);
+        if (start < VCN_LC_D) budget += (uint64_t)((VCN_LC_D - 1 - start) / stride + 1);
+        const uint8_t *mr = sample_mask + ((size_t)z * VCN_LC_Y + y) * VCN_LC_D;
+        uint64_t row_cnt = 0;
+        for (int x = VCN_LC_XP; x < VCN_LC_D; x++) row_cnt += (mr[x] != 0);
+        eligible += row_cnt;
+      }
+    }
+    if (eligible < total_voxels) {
+      uint64_t want = budget < eligible ? budget : eligible;
+      use_compact_sel = 1;
+      if (want > 0) {
+        sel_pad = (size_t *)malloc((size_t)want * sizeof(size_t));
+        sel_raw = (size_t *)malloc((size_t)want * sizeof(size_t));
+        if (!sel_pad || !sel_raw) {
+          free(sel_pad); free(sel_raw);
+          sel_pad = sel_raw = NULL;
+          use_compact_sel = 0;
+        } else {
+          uint64_t rank = 0, k = 0, next = eligible / (2 * want);
+          for (int z = zlo; z < zhi && k < want; z++) {
+            for (int y = 0; y < VCN_LC_Y && k < want; y++) {
+              const size_t raw_row = ((size_t)z * VCN_LC_Y + y) * VCN_LC_D;
+              const size_t pad_row = VCN_LC_IDX(z, y, 0);
+              const uint8_t *mr = sample_mask + raw_row;
+              for (int x = VCN_LC_XP; x < VCN_LC_D; x++) {
+                if (!mr[x]) continue;
+                if (rank == next) {
+                  sel_pad[k] = pad_row + (size_t)x;
+                  sel_raw[k] = raw_row + (size_t)x;
+                  k++;
+                  if (k == want) break;
+                  next = ((2 * k + 1) * eligible) / (2 * want);
+                }
+                rank++;
+              }
+            }
+          }
+          sel_count = (size_t)k;
+        }
+      }
+    }
+  }
+  uint8_t *selected_samples = NULL;
+  if (sample_mask && stride > 1 && !use_compact_sel) {
+    uint64_t sample_counts[3];
+    selected_samples = ng_fit_nonzero_sample_mask(sample_mask,
+        VCN_LC_D, VCN_LC_Y, VCN_LC_Z, VCN_LC_XP, zlo, zhi, stride, sample_counts);
+    if (selected_samples) { sample_mask = selected_samples; stride = 1; }
+  }
   int id[VCN_LC_MAXF], nt = 0;
   for (int k = 0; k < t->nt; k++)
     if ((!slice_only || t->dz[k] == 0)) id[nt++] = k;
@@ -273,7 +417,7 @@ static int vcn_lc_fit(const uint8_t *b, const vcn_lc_taps *t, int zlo, int zhi, 
   *bias = 0;
   if (!A || !bv || !F || !G) {
     free(A), free(bv), free(F), free(G);
-    free(selected_samples);
+    free(selected_samples); free(sel_pad); free(sel_raw);
     wq[0] = 256;
     return 0;
   }
@@ -297,28 +441,94 @@ static int vcn_lc_fit(const uint8_t *b, const vcn_lc_taps *t, int zlo, int zhi, 
       int a=k>nt-1?k:nt-1,c=k<nt-1?k:nt-1;
       G[(size_t)a*ncp+c]=ng_fit_dot(column,cache->columns+(size_t)k*cache->capacity,cache->stored);
     }
+  }else if(use_compact_sel){
+    const int nt_taps = feature ? nt - 1 : nt;
+    ptrdiff_t toff[VCN_LC_MAXF];
+    for (int k = 0; k < nt_taps; k++) toff[k] = t->off[id[k]];
+    for (size_t base = 0; base < sel_count; base += 16) {
+      int m = (int)(sel_count - base < 16 ? sel_count - base : 16);
+      const size_t *bp = sel_pad + base;
+      const size_t *br = sel_raw + base;
+      for (int k = 0; k < nt_taps; k++) {
+        const uint8_t *bk = b + toff[k];
+        int16_t *dst = F + (size_t)k * VCN_LC_SBP + ns;
+        for (int u = 0; u < m; u++) dst[u] = (int16_t)bk[bp[u]];
+      }
+      if (feature) {
+        int16_t *dstf = F + (size_t)nt_taps * VCN_LC_SBP + ns;
+        for (int u = 0; u < m; u++) dstf[u] = (int16_t)feature[br[u]];
+      }
+      {
+        int16_t *dst1 = F + (size_t)nt * VCN_LC_SBP + ns;
+        int16_t *dstT = F + (size_t)TC * VCN_LC_SBP + ns;
+        for (int u = 0; u < m; u++) { dst1[u] = 1; dstT[u] = (int16_t)b[bp[u]]; }
+      }
+      cnt += m;
+      ns += m;
+      if (ns == VCN_LC_SB) {
+        vcn_lc_gram(F, ncp, G);
+        ns = 0;
+      }
+    }
+    if (ns) {
+      for (int k = 0; k < ncp; k++) memset(F + (size_t)k * VCN_LC_SBP + ns, 0, (size_t)(VCN_LC_SB - ns) * sizeof(int16_t));
+      vcn_lc_gram(F, ncp, G);
+    }
   }else{
+  /* Batch 16 sample positions so writes into F are sequential per column (32 B
+   * contiguous writes instead of nt scattered writes per sample). */
+  size_t bpos[16];
+  int16_t bextra[16];
+  int nb = 0;
+  const int nt_taps = feature ? nt - 1 : nt;
+  ptrdiff_t toff[VCN_LC_MAXF];
+  for (int k = 0; k < nt_taps; k++) toff[k] = t->off[id[k]];
   for (int z = zlo; z < zhi; z++)
     for (int y = 0; y < VCN_LC_Y; y++) {
+      const size_t row_off = ((size_t)z * VCN_LC_Y + y) * VCN_LC_D;
+      const size_t pad_row = VCN_LC_IDX(z, y, 0);
       for (int x = VCN_LC_XP + ng_fit_sample_phase(y,z,stride); x < VCN_LC_D; x += stride) {
-        if(sample_mask&&!sample_mask[((size_t)z*VCN_LC_Y+y)*VCN_LC_D+x])continue;
-        const size_t i = VCN_LC_IDX(z, y, x);
-        if(cache)cache->positions[cnt]=((size_t)z*VCN_LC_Y+y)*VCN_LC_D+x;
-        unsigned extra=feature?feature[((size_t)z*VCN_LC_Y+y)*VCN_LC_D+x]:0;
-        for (int k = 0; k < nt; k++) {
-          int value=id[k]<t->nt?b[i+t->off[id[k]]]:(int)extra;
-          F[(size_t)k*VCN_LC_SBP+ns]=(int16_t)value;
-        }
-        F[(size_t)nt * VCN_LC_SBP + ns] = 1;
-        F[(size_t)TC * VCN_LC_SBP + ns] = b[i];
+        if(sample_mask&&!sample_mask[row_off+x])continue;
+        if(cache)cache->positions[cnt]=row_off+x;
+        bpos[nb] = pad_row + (size_t)x;
+        if(feature) bextra[nb] = (int16_t)feature[row_off+x];
         cnt++;
-        if (++ns == VCN_LC_SB) {
-          vcn_lc_gram(F,ncp,G);
-          if(cache)ng_fit_store_batch(cache,F);
-          ns=0;
+        if (++nb == 16) {
+          for (int k = 0; k < nt_taps; k++) {
+            const uint8_t *bk = b + toff[k];
+            int16_t *dst = F + (size_t)k * VCN_LC_SBP + ns;
+            for (int u = 0; u < 16; u++) dst[u] = (int16_t)bk[bpos[u]];
+          }
+          if (feature) memcpy(F + (size_t)nt_taps * VCN_LC_SBP + ns, bextra, 16 * sizeof(int16_t));
+          {
+            int16_t *dst1 = F + (size_t)nt * VCN_LC_SBP + ns;
+            int16_t *dstT = F + (size_t)TC * VCN_LC_SBP + ns;
+            for (int u = 0; u < 16; u++) { dst1[u] = 1; dstT[u] = (int16_t)b[bpos[u]]; }
+          }
+          nb = 0;
+          ns += 16;
+          if (ns == VCN_LC_SB) {
+            vcn_lc_gram(F,ncp,G);
+            if(cache)ng_fit_store_batch(cache,F);
+            ns=0;
+          }
         }
       }
     }
+  if (nb) {
+    for (int k = 0; k < nt_taps; k++) {
+      const uint8_t *bk = b + toff[k];
+      int16_t *dst = F + (size_t)k * VCN_LC_SBP + ns;
+      for (int u = 0; u < nb; u++) dst[u] = (int16_t)bk[bpos[u]];
+    }
+    if (feature) memcpy(F + (size_t)nt_taps * VCN_LC_SBP + ns, bextra, (size_t)nb * sizeof(int16_t));
+    {
+      int16_t *dst1 = F + (size_t)nt * VCN_LC_SBP + ns;
+      int16_t *dstT = F + (size_t)TC * VCN_LC_SBP + ns;
+      for (int u = 0; u < nb; u++) { dst1[u] = 1; dstT[u] = (int16_t)b[bpos[u]]; }
+    }
+    ns += nb;
+  }
   if (ns) {
     for (int k = 0; k < ncp; k++) memset(F + (size_t)k * VCN_LC_SBP + ns, 0, (size_t)(VCN_LC_SB - ns) * sizeof(int16_t));
     vcn_lc_gram(F,ncp,G);
@@ -366,6 +576,6 @@ static int vcn_lc_fit(const uint8_t *b, const vcn_lc_taps *t, int zlo, int zhi, 
     wq[0] = 256; /* W */
   }
   free(A), free(bv);
-  free(selected_samples);
+  free(selected_samples); free(sel_pad); free(sel_raw);
   return ok;
 }

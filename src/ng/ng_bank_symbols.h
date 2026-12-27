@@ -19,7 +19,7 @@ __attribute__((always_inline)) static inline int ng_bank_symbols_edge(unsigned c
         for(unsigned x=0;x<VCN_LC_D;x+=edge)memset(row_choices+x,choices[choice_row+x/edge],edge);
 
         uint16_t bias[VCN_LC_D];uint8_t shared_class[VCN_LC_D];
-        if(shared){memset(bias,0,sizeof(bias));VCN_LC_CLS(e,ri,p[0],bias,shared_class);}
+        if(shared){memset(bias,0,sizeof(bias));VCN_LC_CLS_ACT(activity+o,p[0],bias,shared_class);}
         uint8_t needed[48]={0};
         if(selected_only)for(unsigned x=0;x<VCN_LC_D;x+=edge){
             unsigned m=row_choices[x];
@@ -35,15 +35,19 @@ __attribute__((always_inline)) static inline int ng_bank_symbols_edge(unsigned c
             if(m&&shared&&base[k]==base[0]&&candidates[12+m]==candidates[12]&&(!selected_only||needed[0]))continue;
             uint16_t q[VCN_LC_D];uint8_t cl[VCN_LC_D],err[VCN_LC_D];
             if(shared){for(int x=0;x<VCN_LC_D;x++)q[x]=(uint16_t)(base[k][o+x]+bias[x]);}
-            else {memcpy(q,base[k]+o,sizeof(q));VCN_LC_CLS(e,ri,p[k],q,cl);}
+            else {memcpy(q,base[k]+o,sizeof(q));VCN_LC_CLS_ACT(activity+o,p[k],q,cl);}
             VCN_LC_SYMS(q,src+o,candidates[12+m]+o,err);
         }
         for(unsigned x=0;x<VCN_LC_D;x+=edge){
             unsigned m=row_choices[x];
             if(m>=12+12*count||!candidates[m]||(m>=12&&!p[(m-12)/12]))goto done;
             memcpy(symbols+o+x,candidates[m]+o+x,edge);
-            for(unsigned j=0;j<edge;j++)e[ri+x+j]=(symbols[o+x+j]+1u)>>1;
         }
+#if VCN_HAVE_AVX2
+        if(vcn_use_avx2())ng_sym_to_mag_avx2(symbols+o,e+ri,VCN_LC_D);
+        else
+#endif
+        for(int x=0;x<VCN_LC_D;x++)e[ri+x]=(uint8_t)((symbols[o+x]+1u)>>1);
         vcn_lc_row_end(e,z,y);
     }
     rc=0;

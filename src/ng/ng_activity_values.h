@@ -4,9 +4,16 @@ static int ng_activity_values_impl(const uint8_t *raw,uint16_t *activity,uint32_
     if(!e)return -1;
     uint32_t bins[4][2560];
     if(histogram)memset(bins,0,sizeof(bins));
+#if VCN_HAVE_AVX2
+    const int use_avx2 = vcn_use_avx2();
+#endif
     for(int z=0;z<VCN_LC_Z;z++)for(int y=0;y<VCN_LC_Y;y++) {
         size_t ri=VCN_LC_IDX(z,y,0),o=((size_t)z*VCN_LC_Y+y)*VCN_LC_D;
         vcn_lc_row_begin(e,z,y,0);vcn_lc_apre(e,ri,activity+o);
+#if VCN_HAVE_AVX2
+        if(use_avx2)ng_sym_to_mag_avx2(raw+o,e+ri,VCN_LC_D);
+        else
+#endif
         for(int x=0;x<VCN_LC_D;x++) {
             e[ri+x]=(raw[o+x]+1u)>>1;
         }
