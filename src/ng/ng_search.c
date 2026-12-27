@@ -55,8 +55,8 @@ int vc_ng_search_thresholds(const uint8_t *symbols,const uint16_t *activity,size
     if(!vc_ng_quantiles(ready_histogram,16,out))goto done;
     if(tune){
         uint16_t refined[15];
-        if(!vc_ng_refine_thresholds(symbols,activity,n,out,16,blocks,choices,choice_count,
-            groups,tune==2,refined))goto done;
+        if(!vc_ng_refine_thresholds_hist(symbols,activity,n,out,16,blocks,choices,choice_count,
+            groups,tune==2,ready_histogram,refined))goto done;
         memcpy(out,refined,sizeof(refined));
     }
     ok=1;
@@ -76,16 +76,39 @@ void vc_ng_distribution_finish(vc_ng_distribution *s)
 int vc_ng_distribution_fit(vc_ng_distribution *s,const uint8_t *symbols,
     const uint16_t *activity,size_t n,const uint8_t *mask,unsigned tune)
 {
-    uint8_t *classes=malloc(n);
+    uint8_t *ss=NULL,*classes=NULL;
+    uint16_t *aa=NULL;
+    uint32_t histogram[2560]={0};
     int ok=0;
-    if(!classes) return 0;
-    if(!vc_ng_search_thresholds(symbols,activity,n,mask,NULL,NULL,0,1,tune,NULL,s->threshold)||
-       !vc_ng_classify(activity,n,s->threshold,16,classes))goto done;
-    memset(s->histogram,0,sizeof(s->histogram));
-    for(size_t i=0;i<n;++i)if(!mask||mask[i])++s->histogram[classes[i]][symbols[i]];
-    vc_ng_distribution_finish(s);ok=1;
+    if(mask){
+        ss=malloc(n);aa=malloc(n*sizeof(*aa));
+        if(!ss||!aa)goto done;
+        size_t count=0;
+        for(size_t i=0;i<n;++i)if(mask[i]){
+            unsigned av=activity[i];
+            if(av>=2560)goto done;
+            ss[count]=symbols[i];aa[count]=(uint16_t)av;
+            ++histogram[av];
+            ++count;
+        }
+        classes=malloc(count?count:1);
+        if(!classes)goto done;
+        if(!vc_ng_search_thresholds(ss,aa,count,NULL,NULL,NULL,0,1,tune,histogram,s->threshold)||
+           !vc_ng_classify(aa,count,s->threshold,16,classes))goto done;
+        memset(s->histogram,0,sizeof(s->histogram));
+        for(size_t i=0;i<count;++i)++s->histogram[classes[i]][ss[i]];
+        vc_ng_distribution_finish(s);ok=1;
+    }else{
+        classes=malloc(n);
+        if(!classes)return 0;
+        if(!vc_ng_search_thresholds(symbols,activity,n,NULL,NULL,NULL,0,1,tune,NULL,s->threshold)||
+           !vc_ng_classify(activity,n,s->threshold,16,classes))goto done;
+        memset(s->histogram,0,sizeof(s->histogram));
+        for(size_t i=0;i<n;++i)++s->histogram[classes[i]][symbols[i]];
+        vc_ng_distribution_finish(s);ok=1;
+    }
 done:
-    free(classes);return ok;
+    free(classes);free(aa);free(ss);return ok;
 }
 
 double vc_ng_distribution_score(const vc_ng_distribution *s)

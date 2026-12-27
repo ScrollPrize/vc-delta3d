@@ -35,36 +35,91 @@ static inline unsigned ng_fixed_row_avx2(const uint8_t* src,uint8_t*const* out,s
     return x;
 }
 __attribute__((target("avx2")))
+static size_t ng_fixed_direct_avx2(const uint8_t* src, uint8_t* out, size_t n) {
+    const __m256i zero = _mm256_setzero_si256();
+    size_t i = 0;
+    for (; i + 32 <= n; i += 32) {
+        const __m256i v = _mm256_loadu_si256((const __m256i *)(src + i));
+        const __m256i r = _mm256_xor_si256(_mm256_add_epi8(v, v), _mm256_cmpgt_epi8(zero, v));
+        _mm256_storeu_si256((__m256i *)(out + i), r);
+    }
+    return i;
+}
+__attribute__((target("avx2"),always_inline))
+static inline unsigned ng_fixed_row_u8_avx2(const uint8_t* src, uint8_t* out, size_t row, unsigned d, unsigned M) {
+    const size_t plane = (size_t)d * d;
+    const __m256i zero = _mm256_setzero_si256();
+    unsigned x = 1;
+    for (; x < d; x += 32) {
+        if (x + 32 > d) x = d - 32;
+        const size_t i = row + x;
+        const __m256i v = _mm256_loadu_si256((const __m256i *)(src + i));
+        __m256i p;
+        if (M == 1) p = _mm256_loadu_si256((const __m256i *)(src + i - 1));
+        else if (M == 2) p = _mm256_loadu_si256((const __m256i *)(src + i - d));
+        else if (M == 3) {
+            const __m256i a = _mm256_loadu_si256((const __m256i *)(src + i - 1));
+            const __m256i b = _mm256_loadu_si256((const __m256i *)(src + i - d));
+            const __m256i ab = _mm256_loadu_si256((const __m256i *)(src + i - d - 1));
+            p = _mm256_sub_epi8(_mm256_add_epi8(a, b), ab);
+        } else if (M == 4) p = _mm256_loadu_si256((const __m256i *)(src + i - plane));
+        else if (M == 5) {
+            const __m256i a = _mm256_loadu_si256((const __m256i *)(src + i - 1));
+            const __m256i c = _mm256_loadu_si256((const __m256i *)(src + i - plane));
+            const __m256i ac = _mm256_loadu_si256((const __m256i *)(src + i - plane - 1));
+            p = _mm256_sub_epi8(_mm256_add_epi8(a, c), ac);
+        } else if (M == 6) {
+            const __m256i b = _mm256_loadu_si256((const __m256i *)(src + i - d));
+            const __m256i c = _mm256_loadu_si256((const __m256i *)(src + i - plane));
+            const __m256i bc = _mm256_loadu_si256((const __m256i *)(src + i - plane - d));
+            p = _mm256_sub_epi8(_mm256_add_epi8(b, c), bc);
+        } else {
+            const __m256i a = _mm256_loadu_si256((const __m256i *)(src + i - 1));
+            const __m256i b = _mm256_loadu_si256((const __m256i *)(src + i - d));
+            const __m256i c = _mm256_loadu_si256((const __m256i *)(src + i - plane));
+            const __m256i ab = _mm256_loadu_si256((const __m256i *)(src + i - d - 1));
+            const __m256i ac = _mm256_loadu_si256((const __m256i *)(src + i - plane - 1));
+            const __m256i bc = _mm256_loadu_si256((const __m256i *)(src + i - plane - d));
+            const __m256i abc = _mm256_loadu_si256((const __m256i *)(src + i - plane - d - 1));
+            p = _mm256_add_epi8(_mm256_sub_epi8(_mm256_add_epi8(_mm256_add_epi8(a, b), c), _mm256_add_epi8(_mm256_add_epi8(ab, ac), bc)), abc);
+        }
+        const __m256i r = _mm256_sub_epi8(v, p);
+        const __m256i z = _mm256_xor_si256(_mm256_add_epi8(r, r), _mm256_cmpgt_epi8(zero, r));
+        _mm256_storeu_si256((__m256i *)(out + i), z);
+    }
+    return x;
+}
+__attribute__((target("avx2")))
 static unsigned fixed_row_0(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
     return ng_fixed_row_avx2(s,out,row,d,1);
 }
 __attribute__((target("avx2")))
 static unsigned fixed_row_1(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
-    return ng_fixed_row_avx2(s,out,row,d,2);
+    return d>=33?ng_fixed_row_u8_avx2(s,out[1],row,d,1):ng_fixed_row_avx2(s,out,row,d,2);
 }
 __attribute__((target("avx2")))
 static unsigned fixed_row_2(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
-    return ng_fixed_row_avx2(s,out,row,d,4);
+    return d>=33?ng_fixed_row_u8_avx2(s,out[2],row,d,2):ng_fixed_row_avx2(s,out,row,d,4);
 }
 __attribute__((target("avx2")))
 static unsigned fixed_row_3(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
-    return ng_fixed_row_avx2(s,out,row,d,8);
+    return d>=33?ng_fixed_row_u8_avx2(s,out[3],row,d,3):ng_fixed_row_avx2(s,out,row,d,8);
 }
 __attribute__((target("avx2")))
 static unsigned fixed_row_4(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
-    return ng_fixed_row_avx2(s,out,row,d,16);
+    return d>=33?ng_fixed_row_u8_avx2(s,out[4],row,d,4):ng_fixed_row_avx2(s,out,row,d,16);
 }
 __attribute__((target("avx2")))
 static unsigned fixed_row_5(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
-    return ng_fixed_row_avx2(s,out,row,d,32);
+    return d>=33?ng_fixed_row_u8_avx2(s,out[5],row,d,5):ng_fixed_row_avx2(s,out,row,d,32);
 }
 __attribute__((target("avx2")))
 static unsigned fixed_row_6(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
-    return ng_fixed_row_avx2(s,out,row,d,64);
+    return d>=33?ng_fixed_row_u8_avx2(s,out[6],row,d,6):ng_fixed_row_avx2(s,out,row,d,64);
 }
 __attribute__((target("avx2")))
 static unsigned fixed_row_7(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
-    return ng_fixed_row_avx2(s,out,row,d,128);
+    return d>=33?ng_fixed_row_u8_avx2(s,out[7],row,d,7):ng_fixed_row_avx2(s,out,row,d,128);
 }
 __attribute__((target("avx2")))
 static unsigned fixed_row_8(const uint8_t*s,uint8_t*const*out,size_t row,unsigned d){
@@ -115,6 +170,15 @@ static inline void fixed_single(const uint8_t* __restrict src,uint8_t* __restric
     simd=!ng_disable_avx2&&__builtin_cpu_supports("avx2");
     uint8_t* outputs[12]={0};outputs[M]=out;
 #endif
+    if(M==0){
+        const size_t total=(size_t)d*d*d;
+        size_t i=0;
+#if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+        if(simd)i=ng_fixed_direct_avx2(src,out,total);
+#endif
+        for(;i<total;++i)out[i]=pyramid(src[i]);
+        return;
+    }
     for(unsigned z=0;z<d;z++)for(unsigned y=0;y<d;y++){
         const size_t row=((size_t)z*d+y)*d;
         out[row]=pyramid((uint8_t)(src[row]-ng_directional_base(src,row,M,0,y,z,d)));

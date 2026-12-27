@@ -41,7 +41,7 @@ int ng_prepare(const uint8_t*src,const int*config,const uint8_t*feature,const ui
     uint8_t*params,size_t cap,size_t*n,uint8_t*sy,uint8_t*cl,uint16_t*predictions,uint16_t*activity,uint32_t*histogram){
     ng_fit_session*s=session;vcn_lc_cfg cf;
     if(ng_config(config,&cf)||!src||(feature&&!weights)||
-       (s&&(!feature||mask||activity))||(activity&&(!feature||mask||!histogram)))return -1;
+       (s&&activity)||(activity&&(!feature||mask||!histogram)))return -1;
     if(s){
         const int dims[3]={NG_X,NG_Y,NG_Z};
         if(s->source&&(s->source!=src||memcmp(s->config,config,sizeof(s->config))||memcmp(s->dims,dims,sizeof(dims))))return -1;

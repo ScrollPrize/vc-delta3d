@@ -43,14 +43,47 @@ static int select_blocks(medium_state *s)
 {
     double *cost=calloc(s->blocks*3,sizeof(*cost));
     if(!cost)return 0;
+    const size_t n=s->n, blocks=s->blocks;
+    const uint8_t *mask=s->zero.mask;
+    const uint32_t *blk=s->block;
     for(unsigned k=0;k<3;++k){
-        if(!vc_ng_classify(s->activity,s->n,s->stats[k].threshold,16,s->classes)){free(cost);return 0;}
-        for(size_t i=0;i<s->n;++i)if(!s->zero.mask||s->zero.mask[i])
-            cost[3*s->block[i]+k]+=s->stats[k].cost[s->classes[i]][s->candidate[s->ids[k]][i]];
+        if(!vc_ng_classify(s->activity,n,s->stats[k].threshold,16,s->classes)){free(cost);return 0;}
+        double *sums=cost+(size_t)k*blocks;
+        const double *ct=&s->stats[k].cost[0][0];
+        const uint8_t *cl=s->classes, *cand=s->candidate[s->ids[k]];
+        if(!mask&&(n&15)==0){
+            for(size_t i=0;i<n;i+=16){
+                double *dst=sums+blk[i];
+                double s0=dst[0], s1=dst[1], s2=dst[2], s3=dst[3];
+                for(unsigned x=0;x<4;++x){
+                    s0+=ct[((unsigned)cl[i+x]<<8)|cand[i+x]];
+                    s1+=ct[((unsigned)cl[i+4+x]<<8)|cand[i+4+x]];
+                    s2+=ct[((unsigned)cl[i+8+x]<<8)|cand[i+8+x]];
+                    s3+=ct[((unsigned)cl[i+12+x]<<8)|cand[i+12+x]];
+                }
+                dst[0]=s0; dst[1]=s1; dst[2]=s2; dst[3]=s3;
+            }
+        }else if(!mask){
+            for(size_t i=0;i<n;){
+                uint32_t b=blk[i]; double sum=sums[b];
+                do{sum+=ct[((unsigned)cl[i]<<8)|cand[i]];++i;}while(i<n&&blk[i]==b);
+                sums[b]=sum;
+            }
+        }else{
+            for(size_t i=0;i<n;){
+                uint32_t b=blk[i];
+                if(!mask[i]){do{++i;}while(i<n&&blk[i]==b);continue;}
+                double sum=sums[b];
+                do{if(mask[i])sum+=ct[((unsigned)cl[i]<<8)|cand[i]];++i;}while(i<n&&blk[i]==b);
+                sums[b]=sum;
+            }
+        }
     }
-    for(size_t b=0;b<s->blocks;++b){
+    for(size_t b=0;b<blocks;++b){
         unsigned best=0;
-        for(unsigned k=1;k<3;++k)if(cost[3*b+k]<cost[3*b+best])best=k;
+        double best_c=cost[b];
+        if(cost[blocks+b]<best_c){best_c=cost[blocks+b];best=1;}
+        if(cost[2*blocks+b]<best_c){best=2;}
         s->choices[b]=(uint8_t)(s->zero.count&&s->zero.empty[b]?1:best);
     }
     free(cost);return 1;

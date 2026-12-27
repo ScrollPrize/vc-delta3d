@@ -146,6 +146,95 @@ static size_t ng_rans_encode_row_wide(const uint8_t*cr,const uint8_t*sr,int widt
   }
   return nw;
 }
+/* Eight independent states on AVX2, same reverse renormalization order as scalar.
+ * Uses direct 16-byte struct loads + 4x4 transpose (zero vpgatherdd) and a
+ * 256-entry compress permutation table to emit flushed 16-bit words branchlessly. */
+static uint8_t ng_enc_comp8[256][8];
+static int ng_enc_comp8_ready = 0;
+static void ng_enc_init_comp8(void) {
+  if (VCN_LD(&ng_enc_comp8_ready)) return;
+  for (unsigned m = 0; m < 256; m++) {
+    unsigned pos = 0;
+    for (unsigned b = 0; b < 8; b++) if (m & (1u << b)) ng_enc_comp8[m][pos++] = (uint8_t)b;
+    while (pos < 8) ng_enc_comp8[m][pos++] = 0;
+  }
+  VCN_ST(&ng_enc_comp8_ready, 1);
+}
+__attribute__((target("avx2,popcnt")))
+static size_t ng_rans_encode_row_avx2(const uint8_t *restrict cr, const uint8_t *restrict sr, int width,
+    const vcn_lc_esym *restrict table, uint32_t *restrict S, uint16_t *restrict words, size_t nw) {
+  const __m256i rev8 = _mm256_setr_epi32(7, 6, 5, 4, 3, 2, 1, 0);
+  const __m256i sign = _mm256_set1_epi32((int)0x80000000u);
+  const __m256i k1 = _mm256_set1_epi32(1);
+  const __m256i k32 = _mm256_set1_epi32(32);
+  const __m256i k65535 = _mm256_set1_epi32(65535);
+  for (int x = width; x > 0; x -= 8) {
+    const int lane = (x - 8) & (VCN_LC_NS - 1);
+    const vcn_lc_esym *e0 = table + (((unsigned)cr[x - 1] << 8) | sr[x - 1]);
+    const vcn_lc_esym *e1 = table + (((unsigned)cr[x - 2] << 8) | sr[x - 2]);
+    const vcn_lc_esym *e2 = table + (((unsigned)cr[x - 3] << 8) | sr[x - 3]);
+    const vcn_lc_esym *e3 = table + (((unsigned)cr[x - 4] << 8) | sr[x - 4]);
+    const vcn_lc_esym *e4 = table + (((unsigned)cr[x - 5] << 8) | sr[x - 5]);
+    const vcn_lc_esym *e5 = table + (((unsigned)cr[x - 6] << 8) | sr[x - 6]);
+    const vcn_lc_esym *e6 = table + (((unsigned)cr[x - 7] << 8) | sr[x - 7]);
+    const vcn_lc_esym *e7 = table + (((unsigned)cr[x - 8] << 8) | sr[x - 8]);
+    __m256i r0 = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128((const __m128i *)e0)), _mm_loadu_si128((const __m128i *)e4), 1);
+    __m256i r1 = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128((const __m128i *)e1)), _mm_loadu_si128((const __m128i *)e5), 1);
+    __m256i r2 = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128((const __m128i *)e2)), _mm_loadu_si128((const __m128i *)e6), 1);
+    __m256i r3 = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128((const __m128i *)e3)), _mm_loadu_si128((const __m128i *)e7), 1);
+    __m256i t0 = _mm256_unpacklo_epi32(r0, r1), t1 = _mm256_unpackhi_epi32(r0, r1);
+    __m256i t2 = _mm256_unpacklo_epi32(r2, r3), t3 = _mm256_unpackhi_epi32(r2, r3);
+    __m256i xmax = _mm256_unpacklo_epi64(t0, t2);
+    __m256i rcp  = _mm256_unpackhi_epi64(t0, t2);
+    __m256i bias = _mm256_unpacklo_epi64(t1, t3);
+    __m256i cs   = _mm256_unpackhi_epi64(t1, t3);
+    __m256i old = _mm256_permutevar8x32_epi32(_mm256_loadu_si256((const __m256i *)(S + lane)), rev8);
+    __m256i cmp = _mm256_cmpgt_epi32(_mm256_xor_si256(old, sign), _mm256_xor_si256(_mm256_sub_epi32(xmax, k1), sign));
+    unsigned flush = (unsigned)_mm256_movemask_ps(_mm256_castsi256_ps(cmp));
+    if (flush) {
+      __m256i perm = _mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i *)ng_enc_comp8[flush]));
+      __m256i comp = _mm256_and_si256(_mm256_permutevar8x32_epi32(old, perm), k65535);
+      __m128i packed = _mm_packus_epi32(_mm256_castsi256_si128(comp), _mm256_extracti128_si256(comp, 1));
+      _mm_storeu_si128((__m128i *)(words + nw), packed);
+      nw += (unsigned)__builtin_popcount(flush);
+    }
+    __m256i v = _mm256_blendv_epi8(old, _mm256_srli_epi32(old, 16), cmp);
+    __m256i even = _mm256_srli_epi64(_mm256_mul_epu32(v, rcp), 32);
+    __m256i odd  = _mm256_mul_epu32(_mm256_srli_epi64(v, 32), _mm256_srli_epi64(rcp, 32));
+    __m256i high = _mm256_blend_epi32(even, odd, 0xAA);
+    __m256i q = _mm256_srlv_epi32(high, _mm256_sub_epi32(_mm256_srli_epi32(cs, 16), k32));
+    __m256i next = _mm256_add_epi32(_mm256_add_epi32(v, bias), _mm256_mullo_epi32(q, _mm256_and_si256(cs, k65535)));
+    _mm256_storeu_si256((__m256i *)(S + lane), _mm256_permutevar8x32_epi32(next, rev8));
+  }
+  return nw;
+}
+__attribute__((target("avx2")))
+static int ng_check_cls_lt_avx2(const uint8_t *cls, size_t n, int K) {
+  size_t i = 0;
+  const __m256i kx = _mm256_set1_epi8((char)0x80);
+  const __m256i klim = _mm256_set1_epi8((char)((K - 1) ^ 0x80));
+  const __m256i all1 = _mm256_set1_epi32(-1);
+  for (; i + 32 <= n; i += 32) {
+    __m256i c = _mm256_xor_si256(_mm256_loadu_si256((const __m256i *)(cls + i)), kx);
+    if (!_mm256_testz_si256(_mm256_cmpgt_epi8(c, klim), all1)) return 0;
+  }
+  for (; i < n; i++) if (cls[i] >= K) return 0;
+  return 1;
+}
+__attribute__((target("avx2")))
+static void ng_reverse_u16_avx2(uint8_t *restrict o, const uint16_t *restrict words, size_t nw) {
+  size_t j = 0;
+  const __m256i rev16 = _mm256_setr_epi8(
+      14, 15, 12, 13, 10, 11, 8, 9, 6, 7, 4, 5, 2, 3, 0, 1,
+      14, 15, 12, 13, 10, 11, 8, 9, 6, 7, 4, 5, 2, 3, 0, 1);
+  for (; j + 16 <= nw; j += 16) {
+    __m256i v = _mm256_loadu_si256((const __m256i *)(words + nw - j - 16));
+    v = _mm256_permute2x128_si256(v, v, 0x01);
+    v = _mm256_shuffle_epi8(v, rev16);
+    _mm256_storeu_si256((__m256i *)(o + 2 * j), v);
+  }
+  for (; j < nw; j++) vcn_wr16(o + 2 * j, words[nw - 1 - j]);
+}
 #endif
 /* Shared native model serialization, also used by fit-only experiments. */
 static size_t vcn_lc_writepar(const vcn_lc_par*p,const vcn_lc_cfg*cf,uint8_t*hdr){
@@ -190,6 +279,19 @@ static vcn_status vcn_lc_encode_ex(const uint8_t *src, const vcn_lc_cfg *cf, uin
   p->K = K, p->tb = tb;
   const vcn_lc_taps *t = &p->t;
   if (cf->import_sym) {
+#if VCN_HAVE_AVX2
+    if (vcn_use_avx2() && NV >= 32) {
+      if (!ng_check_cls_lt_avx2(coded_cls, NV, K)) { st = VCN_ERR_CORRUPT; goto done; }
+      size_t i = 0;
+      for (; i + 4 <= NV; i += 4) {
+        cnt[coded_cls[i + 0]][coded_sym[i + 0]]++;
+        cnt[coded_cls[i + 1]][coded_sym[i + 1]]++;
+        cnt[coded_cls[i + 2]][coded_sym[i + 2]]++;
+        cnt[coded_cls[i + 3]][coded_sym[i + 3]]++;
+      }
+      for (; i < NV; i++) cnt[coded_cls[i]][coded_sym[i]]++;
+    } else
+#endif
     for(size_t i=0;i<NV;i++) {
       if(coded_cls[i]>=K){st=VCN_ERR_CORRUPT;goto done;}
       cnt[coded_cls[i]][coded_sym[i]]++;
@@ -234,7 +336,8 @@ static vcn_status vcn_lc_encode_ex(const uint8_t *src, const vcn_lc_cfg *cf, uin
     vcn_lc_plist pl[2];
     vcn_lc_mkplist(t, p->w[0], &pl[0]), vcn_lc_mkplist(t, p->w[1], &pl[1]);
     _Alignas(32) uint16_t pre[VCN_LC_D], ap[VCN_LC_D];
-    if(!cf->fit_session)memset(b,128,VCN_LC_NB);
+    /* b already contains all rows of src plus pads from the fit stage above;
+     * vcn_lc_row_begin/vcn_lc_row_end restore the exact per-row causal pads. */
     memset(e, 0, VCN_LC_NB);
     for (int z = 0; z < VCN_LC_Z; z++) {
       const int s0 = z == 0;
@@ -244,10 +347,9 @@ static vcn_status vcn_lc_encode_ex(const uint8_t *src, const vcn_lc_cfg *cf, uin
         vcn_lc_row_begin(b, z, y, 128), vcn_lc_row_begin(e, z, y, 0);
         const size_t ri = VCN_LC_IDX(z, y, 0), o = ((size_t)z * VCN_LC_Y + y) * VCN_LC_D;
         uint8_t *restrict br = b + ri, *restrict er = e + ri;
-        if(!cf->fit_session)memcpy(br, src + o, VCN_LC_D);
 
         VCN_LC_PRE(br, &pl[s0], (uint16_t)p->bias[s0], pre);
-         vcn_lc_apre(e, ri, ap);
+        vcn_lc_apre(e, ri, ap);
         uint16_t *restrict Q = Pa + o;
         // Add optional inputs before the native SIMD predictor/residual pass.
         // Only low16 bits survive; modular additions commute exactly. This
@@ -257,11 +359,19 @@ static vcn_status vcn_lc_encode_ex(const uint8_t *src, const vcn_lc_cfg *cf, uin
         }
         VCN_LC_PASS1(pre, br, w, Q, er);
         /* activity histogram and the sums of 256 v - P per activity value */
-        for (int x = 0; x < VCN_LC_D; x++) {
-          /* Calibrate only on fitted targets; bypassed blocks must not bias the correction. */
-          if (cf->fit_mask && !cf->fit_mask[o+x]) continue;
-          const int a = ap[x], q = 0;
-          h[q][a]++, sa[q][a] += (int16_t)(uint16_t)(br[x] * 256u - Q[x]);
+        if (cf->fit_mask) {
+          const uint8_t *restrict mr = cf->fit_mask + o;
+          for (int x = 0; x < VCN_LC_D; x++) {
+            /* Calibrate only on fitted targets; bypassed blocks must not bias the correction. */
+            if (!mr[x]) continue;
+            const int a = ap[x];
+            h[0][a]++, sa[0][a] += (int16_t)(uint16_t)(br[x] * 256u - Q[x]);
+          }
+        } else {
+          for (int x = 0; x < VCN_LC_D; x++) {
+            const int a = ap[x];
+            h[0][a]++, sa[0][a] += (int16_t)(uint16_t)(br[x] * 256u - Q[x]);
+          }
         }
         vcn_lc_row_end(b, z, y), vcn_lc_row_end(e, z, y);
       }
@@ -358,13 +468,22 @@ entropy_ready:
     size_t nw = 0;
     uint32_t S[VCN_LC_NS];
     for (int k = 0; k < VCN_LC_NS; k++) S[k] = VCN_LC_RL;
+#if VCN_HAVE_AVX2
+    const int use_wide = (VCN_LC_D % 16 == 0) && ng_use_avx512() && __builtin_cpu_supports("avx512bw");
+    const int use_avx2_enc = !use_wide && (VCN_LC_D % 8 == 0) && vcn_use_avx2() && __builtin_cpu_supports("popcnt");
+    if (use_avx2_enc) ng_enc_init_comp8();
+#endif
     for (int g = sc.ng; g-- > 0;)
       for (int j = sc.n[g]; j-- > 0;) {
         const size_t o = (size_t)sc.row[g][j] * VCN_LC_D;
         const uint8_t *restrict cr = coded_cls + o, *restrict sr = coded_sym + o;
 #if VCN_HAVE_AVX2
-        if(VCN_LC_D%16==0 && ng_use_avx512() && __builtin_cpu_supports("avx512bw")){
+        if(use_wide){
           nw=ng_rans_encode_row_wide(cr,sr,VCN_LC_D,&es[0][0],S,words,nw);
+          continue;
+        }
+        if(use_avx2_enc){
+          nw=ng_rans_encode_row_avx2(cr,sr,VCN_LC_D,&es[0][0],S,words,nw);
           continue;
         }
 #endif
@@ -379,6 +498,11 @@ entropy_ready:
       memcpy(out, hdr, pos);
       for (int k = 0; k < VCN_LC_NS; k++) vcn_wr32(out + pos + 4 * k, S[k]);
       uint8_t *o = out + pos + 4 * VCN_LC_NS;
+#if VCN_HAVE_AVX2 && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+      if (vcn_use_avx2() && nw >= 16) {
+        ng_reverse_u16_avx2(o, words, nw);
+      } else
+#endif
       for (size_t j = 0; j < nw; j++) vcn_wr16(o + 2 * j, words[nw - 1 - j]);
       *out_n = total;
     }

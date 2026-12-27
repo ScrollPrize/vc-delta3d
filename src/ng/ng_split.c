@@ -13,6 +13,12 @@
 #include "residual_bridge.h"
 #include <stdlib.h>
 #include <string.h>
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(VCN_NO_AVX2)
+#include <immintrin.h>
+#define NG_SPLIT_AVX2 1
+#else
+#define NG_SPLIT_AVX2 0
+#endif
 
 enum { MAX_MODES = 4, MIN_BLOCKS = 64 };
 
@@ -26,6 +32,7 @@ typedef struct {
     uint8_t *candidate[MAX_MODES], *raw, *choices, *canonical, *symbols, *classes, *mask;
     uint16_t *activity;
     uint32_t *block;
+    void *session;
     vc_ng_distribution stats[MAX_MODES];
 } split_state;
 
@@ -53,12 +60,25 @@ static int evaluate(split_state *s, int selected_only)
 /* Voxels of the non-empty blocks that currently choose `mode`; returns the block count. */
 static size_t mode_mask(split_state *s, unsigned mode)
 {
+    const unsigned d = s->d, bd = d >> 2;
+    const uint8_t *empty = s->zero.count ? s->zero.empty : NULL;
     size_t count = 0;
     for (size_t b = 0; b < s->blocks; ++b)
-        count += s->choices[b] == mode && !(s->zero.count && s->zero.empty[b]);
-    for (size_t i = 0; i < s->n; ++i) {
-        size_t b = s->block[i];
-        s->mask[i] = s->choices[b] == mode && !(s->zero.count && s->zero.empty[b]);
+        count += s->choices[b] == mode && !(empty && empty[b]);
+    for (unsigned z = 0; z < d; ++z) {
+        const size_t bz_off = (size_t)(z >> 2) * bd * bd;
+        for (unsigned y = 0; y < d; ++y) {
+            const size_t brow = bz_off + (size_t)(y >> 2) * bd;
+            uint8_t *dst = s->mask + ((size_t)z * d + y) * d;
+            for (unsigned bx = 0; bx < bd; ++bx) {
+                const size_t b = brow + bx;
+                const uint8_t v = (uint8_t)(s->choices[b] == mode && !(empty && empty[b]));
+                dst[bx * 4 + 0] = v;
+                dst[bx * 4 + 1] = v;
+                dst[bx * 4 + 2] = v;
+                dst[bx * 4 + 3] = v;
+            }
+        }
     }
     return count;
 }
@@ -96,7 +116,7 @@ static int fit_modes(split_state *s)
         /* A mode that lost nearly all its blocks keeps its previous model. */
         if (mode_mask(s, k) < MIN_BLOCKS && s->fits[k].params) continue;
         vc_ng_fit fit;
-        if (!vc_ng_fit_input(&fit, s->src, s->cfg, NULL, s->mask, NULL, NULL, NULL)) return 0;
+        if (!vc_ng_fit_input(&fit, s->src, s->cfg, NULL, s->mask, s->session, NULL, NULL)) return 0;
         vc_ng_fit_free(&s->fits[k]);
         s->fits[k] = fit;
     }
@@ -113,20 +133,90 @@ static int mode_statistics(split_state *s)
     return 1;
 }
 
+#if NG_SPLIT_AVX2
+__attribute__((target("avx2")))
+static void select_blocks_mode_avx2(unsigned d, unsigned bd, const uint8_t *restrict symbols,
+    const uint8_t *restrict classes, const double (*ct)[256], double *restrict ck)
+{
+    for (unsigned z = 0; z < d; ++z) {
+        const size_t bz_off = (size_t)(z >> 2) * bd * bd;
+        for (unsigned y = 0; y < d; ++y) {
+            double *crow = ck + bz_off + (size_t)(y >> 2) * bd;
+            const size_t row = ((size_t)z * d + y) * d;
+            const uint8_t *sr = symbols + row, *cr = classes + row;
+            unsigned bx = 0;
+            for (; bx + 4 <= bd; bx += 4) {
+                const unsigned x = bx << 2;
+                __m256d acc = _mm256_loadu_pd(crow + bx);
+                for (unsigned j = 0; j < 4; ++j) {
+                    __m256d v = _mm256_set_pd(
+                        ct[cr[x + 12 + j]][sr[x + 12 + j]],
+                        ct[cr[x +  8 + j]][sr[x +  8 + j]],
+                        ct[cr[x +  4 + j]][sr[x +  4 + j]],
+                        ct[cr[x +  0 + j]][sr[x +  0 + j]]);
+                    acc = _mm256_add_pd(acc, v);
+                }
+                _mm256_storeu_pd(crow + bx, acc);
+            }
+            for (; bx < bd; ++bx) {
+                const unsigned x = bx << 2;
+                double acc = crow[bx];
+                acc += ct[cr[x + 0]][sr[x + 0]];
+                acc += ct[cr[x + 1]][sr[x + 1]];
+                acc += ct[cr[x + 2]][sr[x + 2]];
+                acc += ct[cr[x + 3]][sr[x + 3]];
+                crow[bx] = acc;
+            }
+        }
+    }
+}
+#endif
 static int select_blocks(split_state *s)
 {
-    double *cost = calloc(s->blocks * s->modes, sizeof(*cost));
+    const unsigned d = s->d, bd = d >> 2, modes = s->modes;
+    const size_t blocks = s->blocks;
+    double *cost = calloc(blocks * modes, sizeof(*cost));
     if (!cost) return 0;
-    for (unsigned k = 0; k < s->modes; ++k) {
+#if NG_SPLIT_AVX2
+    const int use_avx2 = !ng_disable_avx2 && __builtin_cpu_supports("avx2");
+#endif
+    for (unsigned k = 0; k < modes; ++k) {
         if (!vc_ng_classify(s->activity, s->n, s->stats[k].threshold, 16, s->classes)) { free(cost); return 0; }
         const uint8_t *symbols = s->candidate[k];
-        for (size_t i = 0; i < s->n; ++i)
-            cost[s->modes * s->block[i] + k] += s->stats[k].cost[s->classes[i]][symbols[i]];
+        const uint8_t *classes = s->classes;
+        const double (*ct)[256] = s->stats[k].cost;
+        double *ck = cost + (size_t)k * blocks;
+#if NG_SPLIT_AVX2
+        if (use_avx2) {
+            select_blocks_mode_avx2(d, bd, symbols, classes, ct, ck);
+            continue;
+        }
+#endif
+        for (unsigned z = 0; z < d; ++z) {
+            const size_t bz_off = (size_t)(z >> 2) * bd * bd;
+            for (unsigned y = 0; y < d; ++y) {
+                double *crow = ck + bz_off + (size_t)(y >> 2) * bd;
+                const size_t row = ((size_t)z * d + y) * d;
+                const uint8_t *sr = symbols + row, *cr = classes + row;
+                for (unsigned bx = 0; bx < bd; ++bx) {
+                    const unsigned x = bx << 2;
+                    double acc = crow[bx];
+                    acc += ct[cr[x + 0]][sr[x + 0]];
+                    acc += ct[cr[x + 1]][sr[x + 1]];
+                    acc += ct[cr[x + 2]][sr[x + 2]];
+                    acc += ct[cr[x + 3]][sr[x + 3]];
+                    crow[bx] = acc;
+                }
+            }
+        }
     }
-    for (size_t b = 0; b < s->blocks; ++b) {
+    for (size_t b = 0; b < blocks; ++b) {
         unsigned best = 0;
-        for (unsigned k = 1; k < s->modes; ++k)
-            if (cost[s->modes * b + k] < cost[s->modes * b + best]) best = k;
+        double best_cost = cost[b];
+        for (unsigned k = 1; k < modes; ++k) {
+            double c = cost[(size_t)k * blocks + b];
+            if (c < best_cost) { best_cost = c; best = k; }
+        }
         s->choices[b] = (uint8_t)(s->zero.count && s->zero.empty[b] ? 0 : best);
     }
     free(cost);
@@ -171,9 +261,11 @@ int vc_ng_split_encode(const uint8_t *src, unsigned d, const vc_ng_tuning *tunin
     }
     for (unsigned z = 0; z < d; ++z) for (unsigned y = 0; y < d; ++y) for (unsigned x = 0; x < d; ++x)
         s->block[((size_t)z * d + y) * d + x] = ((z / 4) * (d / 4) + y / 4) * (d / 4) + x / 4;
+    s->session = ng_fit_session_create();
+    if (!s->session) goto done;
     {
         vc_ng_fit whole;
-        if (!vc_ng_fit_input(&whole, src, s->cfg, NULL, s->zero.mask, NULL, NULL, NULL)) goto done;
+        if (!vc_ng_fit_input(&whole, src, s->cfg, NULL, s->zero.mask, s->session, NULL, NULL)) goto done;
         int ok = initial_split(s, whole.symbols);
         vc_ng_fit_free(&whole);
         if (!ok) goto done;
@@ -199,6 +291,7 @@ finish:
     memcpy(out, frame, frame_size); *written = frame_size; rc = 0;
 done:
     if (s) {
+        if (s->session) ng_fit_session_destroy(s->session);
         for (unsigned k = 0; k < MAX_MODES; ++k) { vc_ng_fit_free(&s->fits[k]); free(s->candidate[k]); }
         free(s->zero.empty); free(s->zero.mask); free(s->raw); free(s->choices); free(s->canonical);
         free(s->symbols); free(s->classes); free(s->mask); free(s->activity); free(s->block); free(s);

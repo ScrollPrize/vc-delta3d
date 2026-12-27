@@ -335,15 +335,96 @@ static void vcn_lc_cls_neon(const uint8_t *e, size_t ri, const vcn_lc_par *p, ui
 #endif
 
 #if VCN_HAVE_AVX2
+__attribute__((target("avx2")))
+static void ng_sym_to_mag_avx2(const uint8_t *restrict src, uint8_t *restrict dst, int n) {
+  int x = 0;
+  const __m256i zero = _mm256_setzero_si256();
+  for (; x + 32 <= n; x += 32) {
+    __m256i v = _mm256_loadu_si256((const __m256i *)(src + x));
+    _mm256_storeu_si256((__m256i *)(dst + x), _mm256_avg_epu8(v, zero));
+  }
+  for (; x < n; x++) dst[x] = (uint8_t)((src[x] + 1u) >> 1);
+}
+__attribute__((target("avx2")))
+static void ng_apre_avx2(const uint8_t*e,size_t ri,uint16_t*a){
+  int x=0;
+  for(;x+16<=VCN_LC_D;x+=16)_mm256_storeu_si256((__m256i*)(a+x),vcn_lc_activity16(e,ri+x));
+  if(x<VCN_LC_D){
+    const uint8_t*n=e+ri-VCN_LC_RP,*nn=e+ri-2*VCN_LC_RP,*u=e+ri-VCN_LC_SP,*uu=e+ri-2*VCN_LC_SP;
+    for(;x<VCN_LC_D;x++)a[x]=(uint16_t)(2*n[x]+2*u[x]+n[x-1]+n[x+1]+u[x-1]+u[x+1]+u[x-VCN_LC_RP]+u[x+VCN_LC_RP]+nn[x]+uu[x]);
+  }
+}
+__attribute__((target("avx2")))
+static void ng_cls_from_act_avx2(const uint16_t*restrict act,const vcn_lc_par*p,uint16_t*restrict A,uint8_t*restrict kc){
+  __m256i th[VCN_LC_MAXK];
+  const int nk=p->K-1;
+  for(int k=0;k<nk;k++)th[k]=_mm256_set1_epi16((short)p->thr[k]);
+  uint8_t lo[16]={0},hi[16]={0};
+  for(int k=0;k<p->K;k++)lo[k]=(uint8_t)p->cb[k],hi[k]=(uint8_t)((uint32_t)p->cb[k]>>8);
+  const __m256i tlo=_mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)lo)),
+                thi=_mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)hi));
+  int tmax=0;
+  for(int k=0;k<nk;k++)tmax=p->thr[k]>tmax?p->thr[k]:tmax;
+  if(tmax<255&&(VCN_LC_D&31)==0){
+    __m256i t8[VCN_LC_MAXK];
+    const __m256i kx=_mm256_set1_epi8((char)0x80);
+    for(int k=0;k<nk;k++)t8[k]=_mm256_set1_epi8((char)(p->thr[k]^0x80));
+    for(int x=0;x<VCN_LC_D;x+=32){
+      const __m256i a0=_mm256_loadu_si256((const __m256i*)(act+x)),a1=_mm256_loadu_si256((const __m256i*)(act+x+16));
+      const __m256i a8=_mm256_xor_si256(_mm256_packus_epi16(a0,a1),kx);
+      __m256i c0=_mm256_setzero_si256(),c1=c0;
+      int k=0;
+      for(;k+1<nk;k+=2)
+        c0=_mm256_sub_epi8(c0,_mm256_cmpgt_epi8(a8,t8[k])),c1=_mm256_sub_epi8(c1,_mm256_cmpgt_epi8(a8,t8[k+1]));
+      if(k<nk)c0=_mm256_sub_epi8(c0,_mm256_cmpgt_epi8(a8,t8[k]));
+      const __m256i c=_mm256_add_epi8(c0,c1);
+      const __m256i bl=_mm256_shuffle_epi8(tlo,c),bh=_mm256_shuffle_epi8(thi,c);
+      _mm256_storeu_si256((__m256i*)(A+x),_mm256_add_epi16(_mm256_loadu_si256((const __m256i*)(A+x)),_mm256_unpacklo_epi8(bl,bh)));
+      _mm256_storeu_si256((__m256i*)(A+x+16),_mm256_add_epi16(_mm256_loadu_si256((const __m256i*)(A+x+16)),_mm256_unpackhi_epi8(bl,bh)));
+      _mm256_storeu_si256((__m256i*)(kc+x),_mm256_permute4x64_epi64(c,0xD8));
+    }
+    return;
+  }
+  int x=0;
+  for(;x+16<=VCN_LC_D;x+=16){
+    const __m256i a=_mm256_loadu_si256((const __m256i*)(act+x));
+    __m256i c0=_mm256_setzero_si256(),c1=c0;
+    int k=0;
+    for(;k+1<nk;k+=2)
+      c0=_mm256_sub_epi16(c0,_mm256_cmpgt_epi16(a,th[k])),c1=_mm256_sub_epi16(c1,_mm256_cmpgt_epi16(a,th[k+1]));
+    if(k<nk)c0=_mm256_sub_epi16(c0,_mm256_cmpgt_epi16(a,th[k]));
+    const __m256i c=_mm256_add_epi16(c0,c1);
+    const __m256i ix=_mm256_or_si256(c,_mm256_set1_epi16((short)0x8000));
+    const __m256i cb=_mm256_or_si256(_mm256_shuffle_epi8(tlo,ix),_mm256_slli_epi16(_mm256_shuffle_epi8(thi,ix),8));
+    _mm256_storeu_si256((__m256i*)(A+x),_mm256_add_epi16(_mm256_loadu_si256((const __m256i*)(A+x)),cb));
+    const __m128i c8=_mm_packus_epi16(_mm256_castsi256_si128(c),_mm256_extracti128_si256(c,1));
+    _mm_storeu_si128((__m128i*)(kc+x),c8);
+  }
+  for(;x<VCN_LC_D;x++){const int c=kc[x]=p->lut[act[x]];A[x]=(uint16_t)(A[x]+(uint16_t)p->cb[c]);}
+}
 __attribute__((target("avx512f,avx512bw,avx2")))
 static void ng_apre_wide(const uint8_t*e,size_t ri,uint16_t*a){
   for(int x=0;x<VCN_LC_D;x+=32)_mm512_storeu_si512(a+x,vcn_lc_activity32(e,ri+x));
 }
 #endif
+static inline void vcn_lc_cls_from_act_c(const uint16_t*restrict act,const vcn_lc_par*p,uint16_t*restrict A,uint8_t*restrict kc){
+  for(int x=0;x<VCN_LC_D;x++){
+    const int c=kc[x]=p->lut[act[x]];
+    A[x]=(uint16_t)(A[x]+(uint16_t)p->cb[c]);
+  }
+}
+#if VCN_HAVE_AVX2
+#define VCN_LC_CLS_ACT(act,p,A,kc) ((vcn_use_avx2()&&(p)->K<=16)?ng_cls_from_act_avx2(act,p,A,kc):vcn_lc_cls_from_act_c(act,p,A,kc))
+#else
+#define VCN_LC_CLS_ACT(act,p,A,kc) vcn_lc_cls_from_act_c(act,p,A,kc)
+#endif
 static void vcn_lc_apre(const uint8_t*e,size_t ri,uint16_t*restrict a){
 #if VCN_HAVE_AVX2
-  if(ng_use_avx512()&&__builtin_cpu_supports("avx512bw")){
+  if(ng_use_avx512()&&__builtin_cpu_supports("avx512bw")&&(VCN_LC_D&31)==0){
     ng_apre_wide(e,ri,a);return;
+  }
+  if(vcn_use_avx2()){
+    ng_apre_avx2(e,ri,a);return;
   }
 #endif
   ng_apre_scalar(e,ri,a);
