@@ -344,6 +344,44 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def preflight_levels(
+    source_group: zarr.Group,
+    levels: Iterable[str],
+    *,
+    quant: int,
+    zarr_format: int,
+    shards: tuple[int, ...] | None,
+) -> None:
+    """Validate selected levels and output settings in an in-memory group."""
+
+    preflight_group = zarr.open_group(store={}, mode="w", zarr_format=zarr_format)
+    for level in levels:
+        source = source_group[level]
+        if not isinstance(source, zarr.Array):
+            raise TypeError(f"source member {level!r} is not an array")
+        if source.ndim != 3 or source.dtype.name not in {"uint8", "uint16"}:
+            raise TypeError(
+                f"level {level} must be a 3D uint8 or uint16 array, got "
+                f"shape={source.shape}, dtype={source.dtype}"
+            )
+        if zarr_format == 2:
+            codecs = {"compressor": Delta3D(quant=quant), "order": source.order}
+        else:
+            codecs = {
+                "serializer": BytesCodec(endian="little"),
+                "compressors": Delta3DCodec(quant=quant),
+                "shards": shards,
+            }
+        preflight_group.create_array(
+            level,
+            shape=source.shape,
+            chunks=source.chunks,
+            dtype=source.dtype,
+            fill_value=source.fill_value,
+            **codecs,
+        )
+
+
 def main() -> None:
     args = parse_args()
     if not 1 <= args.quant <= 255:
@@ -354,6 +392,14 @@ def main() -> None:
         raise SystemExit("--benchmark-chunks must be nonnegative")
     if args.shards is not None and args.zarr_format != 3:
         raise SystemExit("--shards needs --zarr-format 3")
+    seen_levels: set[str] = set()
+    duplicate_levels: dict[str, None] = {}
+    for level in args.levels:
+        if level in seen_levels:
+            duplicate_levels[level] = None
+        seen_levels.add(level)
+    if duplicate_levels:
+        raise SystemExit(f"duplicate --levels: {', '.join(duplicate_levels)}")
     shards = tuple(args.shards) if args.shards is not None else None
 
     # This public AWS store requires unsigned requests. Zarr passes anon=True
@@ -372,6 +418,17 @@ def main() -> None:
             f"levels not found: {', '.join(missing)}; available levels: "
             f"{', '.join(available_levels)}"
         )
+
+    # Validate output settings for every selected level in memory before
+    # opening the target store, so invalid options never overwrite or leave
+    # behind an empty group.
+    preflight_levels(
+        source_group,
+        levels,
+        quant=args.quant,
+        zarr_format=args.zarr_format,
+        shards=shards,
+    )
 
     target_group = zarr.open_group(
         args.output,
